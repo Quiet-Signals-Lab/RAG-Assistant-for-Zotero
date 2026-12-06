@@ -34,7 +34,7 @@ coloredlogs==15.0.1
 distro==1.9.0
 durationpy==0.10
 fastapi==0.134.0
-filelock==4.2.1
+filelock==4.3.0
 flatbuffers==25.9.23
 fsspec==2026.6.0
 google-auth==2.43.0
