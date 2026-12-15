@@ -8,10 +8,15 @@ without requiring API keys. Communicates with a local Ollama instance via HTTP.
 from typing import Dict, Any, List
 import requests
 from .base import (
+    warn_if_thinking,
     BaseProvider, Message, ChatResponse, ModelInfo,
     ProviderError, ProviderConnectionError, ProviderAuthenticationError,
     MessageAdapter, ParameterMapper
 )
+
+# Ollama cuts a prompt to its own default window (4k on small machines) without saying so.
+# 8192 suits machines with 16 GB or less; list_models reports it so the prompt budget agrees.
+NUM_CTX = 8192
 
 
 class OllamaProvider(BaseProvider):
@@ -73,7 +78,7 @@ class OllamaProvider(BaseProvider):
                     id=name,  # Use full name with tag
                     name=model_id,  # Display name without tag
                     description=model_data.get("details", {}).get("family", ""),
-                    context_length=None,  # Ollama doesn't expose this in tags API
+                    context_length=NUM_CTX,  # the window chat() asks for; the tags API has no model limit
                 ))
             
             return models
@@ -110,20 +115,20 @@ class OllamaProvider(BaseProvider):
             "options": {
                 "temperature": temperature,
                 "num_predict": max_tokens,
+                "num_ctx": NUM_CTX,
                 # Generation settings for academic RAG:
                 # - top_p: 0.9 prevents low-probability hallucinations via nucleus sampling
                 # - top_k: 50 provides vocab diversity for technical language
-                # - repeat_penalty: 1.15 prevents citation/concept repetition
+                # - repeat_penalty: 1.0 (none); it discourages repeating "[1]" citation markers
                 "top_p": mapped_params.get("top_p", 0.9),
                 "top_k": mapped_params.get("top_k", 50),
-                "repeat_penalty": 1.0 if kwargs.get("response_schema") else mapped_params.get("repeat_penalty", 1.15),
-            }
+                "repeat_penalty": mapped_params.get("repeat_penalty", 1.0),
+            },
+            # No reasoning from a thinking model: it delays every reply by seconds.
+            "think": False,
         }
         if kwargs.get("response_schema"):
-            # Constrain decoding to the schema, and skip a thinking model's reasoning:
-            # the desk clerk wants a short structured answer, not a monologue.
             payload["format"] = kwargs["response_schema"]
-            payload["think"] = False
             # Keep the model loaded between searches (Ollama unloads after 5 minutes by
             # default); reloading a 4B model costs several seconds on the next job.
             payload["keep_alive"] = "30m"
@@ -140,6 +145,7 @@ class OllamaProvider(BaseProvider):
             # Extract response content
             message = data.get("message", {})
             content = message.get("content", "")
+            warn_if_thinking(model, content, message.get("thinking"))
             
             # Parse usage statistics if available
             usage = None

@@ -50,9 +50,15 @@ class TestFetchUpdatedMetadata:
         ]
         assert migration._fetch_updated_metadata("2") == {
             "title": "Second", "authors": "Baker", "tags": "NLP|ML", "collections": "",
-            "year": 2021, "item_type": "",
+            "year": 2021, "item_type": "", "item_key": "", "group_id": 0,
         }
         assert migration._fetch_updated_metadata("1")["title"] == "First"
+
+    def test_the_group_and_key_come_from_zotero(self, migration, zotero):
+        zotero.search_parent_items_with_pdfs.return_value = [
+            _item(1, key="AAAA1111", group_id=555), _item(2, key="BBBB2222", group_id=None)]
+        assert [(m["item_key"], m["group_id"]) for m in map(migration._fetch_updated_metadata, "12")] == [
+            ("AAAA1111", 555), ("BBBB2222", 0)]
 
     def test_library_is_read_once(self, migration, zotero):
         zotero.search_parent_items_with_pdfs.return_value = [_item(1), _item(2)]

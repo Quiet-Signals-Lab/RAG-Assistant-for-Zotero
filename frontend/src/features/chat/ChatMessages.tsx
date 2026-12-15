@@ -4,14 +4,18 @@ import type { ChatMessage } from "../../types/domain";
 import { Spinner } from "../../components/ui/Spinner";
 import { useResponseSelection } from "../../contexts/ResponseSelectionContext";
 import ReasoningSection from "../../components/ui/ReasoningSection";
+import { ZoteroLink } from "../../components/ui/ZoteroLink";
+import type { Source } from "../../types/session";
 import { normaliseMarkdown } from "./markdown";
+import { answerNote, splitCitationMarks } from "./sources";
 
 interface Props {
   messages: ChatMessage[];
   loading: boolean;
+  onSend: (content: string) => void;
 }
 
-function formatMessageWithCitations(content: string | undefined): React.ReactNode {
+function formatMessageWithCitations(content: string | undefined, sources?: Source[]): React.ReactNode {
   // Handle undefined or empty content
   if (!content) {
     return <span>No response available</span>;
@@ -20,43 +24,17 @@ function formatMessageWithCitations(content: string | undefined): React.ReactNod
   const processedContent = normaliseMarkdown(content);
   
   // Custom renderer that handles citations inline without breaking flow
-  const renderContentWithCitations = (text: string) => {
-    const parts: React.ReactNode[] = [];
-    let lastIndex = 0;
-    
-    // Match citation patterns [1], [2][3], etc.
-    const citationRegex = /\[\d+\](?:\[\d+\])*/g;
-    let match: RegExpExecArray | null;
-    
-    while ((match = citationRegex.exec(text)) !== null) {
-      const currentMatch = match; // Create a const reference for TypeScript
-      
-      // Add text before citation
-      if (currentMatch.index > lastIndex) {
-        parts.push(text.substring(lastIndex, currentMatch.index));
-      }
-      
-      // Add citations as superscripts
-      const citations = currentMatch[0].match(/\[\d+\]/g) || [];
-      citations.forEach((cite, idx) => {
-        parts.push(
-          <sup key={`cite-${currentMatch.index}-${idx}`} className="citation-ref">
-            {cite}
-          </sup>
-        );
-      });
-      
-      lastIndex = currentMatch.index + currentMatch[0].length;
-    }
-    
-    // Add remaining text
-    if (lastIndex < text.length) {
-      parts.push(text.substring(lastIndex));
-    }
-    
-    return parts;
-  };
-  
+  const renderContentWithCitations = (text: string) =>
+    splitCitationMarks(text, sources).map((part, i) =>
+      typeof part === "string" ? (
+        part
+      ) : (
+        <sup key={i} className="citation-ref">
+          <ZoteroLink itemKey={part.source?.itemKey} groupId={part.source?.groupId}>{part.mark}</ZoteroLink>
+        </sup>
+      )
+    );
+
   return (
     <ReactMarkdown
       components={{
@@ -109,7 +87,15 @@ function formatMessageWithCitations(content: string | undefined): React.ReactNod
           });
           return <strong {...props}>{processedChildren}</strong>;
         },
-        em: ({node, ...props}) => <em {...props} />,
+        em: ({node, children, ...props}) => {
+          const processedChildren = React.Children.map(children, (child) => {
+            if (typeof child === 'string') {
+              return renderContentWithCitations(child);
+            }
+            return child;
+          });
+          return <em {...props}>{processedChildren}</em>;
+        },
         code: ({node, ...props}) => <code {...props} />,
         pre: ({node, ...props}) => <pre {...props} />,
         ul: ({node, ...props}) => <ul {...props} />,
@@ -132,7 +118,7 @@ function formatMessageWithCitations(content: string | undefined): React.ReactNod
   );
 }
 
-const ChatMessages: React.FC<Props> = ({ messages, loading }) => {
+const ChatMessages: React.FC<Props> = ({ messages, loading, onSend }) => {
   const messagesEndRef = React.useRef<HTMLDivElement>(null);
   const [copiedId, setCopiedId] = React.useState<string | null>(null);
   const { selectedResponseId, setSelectedResponseId } = useResponseSelection();
@@ -183,13 +169,13 @@ const ChatMessages: React.FC<Props> = ({ messages, loading }) => {
                 {isAnswer ? (
                   <>
                     <span>Answer</span>
-                    <span className="message__note"> · written by the model</span>
+                    <span className="message__note"> · {answerNote(m)}</span>
                   </>
                 ) : (
                   "Your question"
                 )}
               </div>
-              <div className="message__body">{formatMessageWithCitations(m.content)}</div>
+              <div className="message__body">{formatMessageWithCitations(m.content, m.sources)}</div>
               {isAnswer && m.reasoning && <ReasoningSection reasoning={m.reasoning} messageId={m.id} />}
               {isAnswer && (
                 <div className="message__actions">
@@ -203,6 +189,19 @@ const ChatMessages: React.FC<Props> = ({ messages, loading }) => {
                   >
                     {copiedId === m.id ? "Copied" : "Copy answer"}
                   </button>
+                  {!loading && m === messages[messages.length - 1] && (
+                    <button
+                      type="button"
+                      className="btn"
+                      title="Search the rest of your library on the same topic, leaving out the papers already used"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSend("Search my library more widely on this topic"); // the backend reads this wording
+                      }}
+                    >
+                      Search wider
+                    </button>
+                  )}
                   {!selected && (
                     <button type="button" className="btn" onClick={() => setSelectedResponseId(m.id)}>
                       Show its evidence

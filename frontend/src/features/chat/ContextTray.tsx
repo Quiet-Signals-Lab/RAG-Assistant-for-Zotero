@@ -38,7 +38,7 @@ const ContextTray: React.FC = () => {
                 <input type="checkbox" checked={e.attached} onChange={(ev) => desk.setAttached(e.id, ev.target.checked)} />
                 <span className="context-tray__label">{e.label}</span>
                 {e.page ? <span className="mono"> p. {e.page}</span> : null}
-                <span className="context-tray__opening"> · “{opening(e.text)}”</span>
+                {e.text ? <span className="context-tray__opening"> · “{opening(e.text)}”</span> : null}
               </label>
               <button type="button" className="context-tray__remove" onClick={() => desk.removeFromContext(e.id)} aria-label={`Remove ${e.label} from the context`}>
                 ×

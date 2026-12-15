@@ -6,8 +6,12 @@ This ensures a consistent interface regardless of whether using local models (Ol
 or cloud APIs (OpenAI, Anthropic, etc.).
 """
 
+import logging
+import re
 from typing import Protocol, Dict, Any, List, Optional
 from dataclasses import dataclass
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -158,6 +162,8 @@ class ParameterMapper:
             "repetition_penalty": "frequency_penalty",
         },
     }
+    # OpenAI-compatible, so the same names (without this their penalty and top_p were dropped)
+    MAPPINGS["lmstudio"] = MAPPINGS["github_models"] = MAPPINGS["openai"]
     
     @staticmethod
     def map_params(params: Dict[str, Any], provider_id: str) -> Dict[str, Any]:
@@ -256,9 +262,20 @@ def structured_request(kwargs: Dict[str, Any], mode: str = "json_schema") -> Dic
     return extra
 
 
-def repetition_penalty(kwargs: Dict[str, Any], default: float) -> float:
-    """No repetition penalty for JSON: it penalises the quotes, commas and braces JSON must repeat."""
-    return 0.0 if kwargs.get("response_schema") else default
+def is_hybrid_qwen3(model: str) -> bool:
+    """Whether a model name is a Qwen3 hybrid, which thinks before answering unless told not to.
+
+    Later generations (qwen3.5, qwen3.6) are not matched: nothing here is known to switch them
+    off. The 2507 Instruct models do not think and need no switch.
+    """
+    model = model.lower()
+    return bool(re.search(r"qwen3(?![.\d])", model)) and not re.search(r"instruct|2507", model)
+
+
+def warn_if_thinking(model: str, content: str, reasoning: Optional[str]) -> None:
+    """An empty reply with reasoning beside it means thinking was on and used up the token budget."""
+    if reasoning and not content.strip():
+        logger.warning(f"[{model}] Reply was empty but carried reasoning: the model was thinking")
 
 
 class ModelProvider(Protocol):

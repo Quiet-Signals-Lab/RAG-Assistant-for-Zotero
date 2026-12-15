@@ -29,7 +29,7 @@ const ChatView: React.FC = () => {
           Answers come only from the {scope.length} item{scope.length === 1 ? "" : "s"} {attached ? "attached in the context below" : "you chose in search"}.
         </p>
       )}
-      <ChatMessages messages={messages} loading={loading} />
+      <ChatMessages messages={messages} loading={loading} onSend={sendMessage} />
       <ContextTray />
       <ChatInput onSend={sendMessage} onStop={stopGeneration} disabled={loading} />
     </div>

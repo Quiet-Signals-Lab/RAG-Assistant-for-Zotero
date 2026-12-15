@@ -7,14 +7,22 @@ sending data to external services.
 """
 
 from typing import Dict, Any, List, Optional
+import requests
 from .base import (
     structured_request,
-    repetition_penalty,
+    is_hybrid_qwen3,
+    warn_if_thinking,
     BaseProvider, Message, ChatResponse, ModelInfo,
     ProviderError, ProviderAuthenticationError, ProviderConnectionError,
     ProviderRateLimitError, ProviderContextError,
     MessageAdapter, ParameterMapper
 )
+
+
+# What the app's prompt budget assumes when a model's context is unknown (interface._get_context_char_budget: 24,000
+# characters). A model loaded with less is reported, so the prompt shrinks to fit; one loaded with more is not, so a
+# local model is not sent more passages than were measured on one.
+ASSUMED_CONTEXT = 10_000
 
 
 class LMStudioProvider(BaseProvider):
@@ -71,6 +79,24 @@ class LMStudioProvider(BaseProvider):
             else:
                 raise ProviderError(f"LM Studio validation failed: {str(e)}")
     
+    def _loaded_contexts(self, credentials: Dict[str, Any]) -> Dict[str, int]:
+        """Context length each loaded model was loaded with, from LM Studio's own API; {} where unavailable."""
+        base_url = credentials.get("base_url", "http://localhost:1234/v1").rstrip("/")
+        if base_url.endswith("/v1"):
+            base_url = base_url[:-len("/v1")]
+        try:
+            response = requests.get(f"{base_url}/api/v0/models", timeout=3)
+            if response.status_code != 200:
+                return {}
+            return {
+                m["id"]: m["loaded_context_length"]
+                for m in response.json()["data"]
+                if isinstance(m.get("loaded_context_length"), int)
+            }
+        except Exception:
+            # Older LM Studio versions and other OpenAI-compatible servers have no such endpoint
+            return {}
+
     def list_models(self, credentials: Dict[str, Any]) -> List[ModelInfo]:
         """
         List available models from LM Studio.
@@ -83,16 +109,19 @@ class LMStudioProvider(BaseProvider):
             
             if not models_response.data:
                 return []
+
+            loaded = self._loaded_contexts(credentials)
             
             # Convert to our ModelInfo format
             available_models = []
             for model in models_response.data:
                 # LM Studio returns basic model info
+                n = loaded.get(model.id)
                 model_info = ModelInfo(
                     id=model.id,
                     name=model.id,
                     description="Local model via LM Studio",
-                    context_length=None  # LM Studio doesn't expose this in API
+                    context_length=n if n and n < ASSUMED_CONTEXT else None
                 )
                 available_models.append(model_info)
             
@@ -120,6 +149,13 @@ class LMStudioProvider(BaseProvider):
             # Map standard parameters
             mapped_params = ParameterMapper.map_params(kwargs, self.id)
             
+            extra = structured_request(kwargs)
+            if is_hybrid_qwen3(model):
+                # Hybrid Qwen3 models think for seconds before every reply otherwise
+                # (Qwen3 8B: 5 s against 0.3 s for a one-line reply). LM Studio only
+                # takes this as reasoning_effort; chat_template_kwargs is ignored.
+                extra["reasoning_effort"] = "none"
+
             # Make the API call
             # LM Studio supports standard OpenAI parameters
             response = client.chat.completions.create(
@@ -128,13 +164,14 @@ class LMStudioProvider(BaseProvider):
                 temperature=temperature,
                 max_tokens=max_tokens,
                 top_p=mapped_params.get("top_p", 0.9),
-                frequency_penalty=repetition_penalty(kwargs, mapped_params.get("frequency_penalty", 0.3)),
+                frequency_penalty=mapped_params.get("frequency_penalty", 0.0),
                 presence_penalty=kwargs.get("presence_penalty", 0.0),
-                **structured_request(kwargs),
+                **extra,
             )
             
             # Extract response
             content = response.choices[0].message.content or ""
+            warn_if_thinking(model, content, (response.choices[0].message.model_extra or {}).get("reasoning_content"))
             
             # Parse usage if available
             usage = None
@@ -158,7 +195,8 @@ class LMStudioProvider(BaseProvider):
                 raise ProviderConnectionError(
                     f"Lost connection to LM Studio: {str(e)}"
                 )
-            elif "context length" in error_msg or "maximum context" in error_msg:
+            elif any(s in error_msg for s in ("context length", "maximum context", "context size",
+                                              "context window", "n_ctx", "n_keep")):
                 raise ProviderContextError(
                     f"Context too long for model {model}: {str(e)}"
                 )

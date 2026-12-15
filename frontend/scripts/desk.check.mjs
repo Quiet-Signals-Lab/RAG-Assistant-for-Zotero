@@ -1,7 +1,8 @@
 // Assert-based checks for the reference desk's pure helpers. Run: npm test (in frontend/).
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { reference, plain, shortCite, initials, sortName } from "../src/features/desk/cite.ts";
-import { groupBy, refinements } from "../src/features/desk/facets.ts";
+import { groupBy, linkedReason, refinements, withConnected } from "../src/features/desk/facets.ts";
 import { bibtex, pathfinder, ris } from "../src/features/desk/exports.ts";
 
 const base = {
@@ -22,7 +23,7 @@ const book = { ...base, item_type: "book", title: "The gig economy: A critical i
   publisher: "Polity", edition: "2", creators: [author("Jamie", "Woodcock"), author("Mark", "Graham")] };
 assert.equal(plain(reference(item(book))),
   "Woodcock, J., & Graham, M. (2020). The gig economy: A critical introduction (2nd ed.). Polity.");
-assert.deepEqual(reference(item(book))[1], { text: "The gig economy: A critical introduction", italic: true });
+assert.deepEqual(reference(item(book))[1], { text: "The gig economy: A critical introduction", italic: true, title: true });
 assert.equal(shortCite(item(book)), "Woodcock & Graham (2020)");
 
 // Journal article with volume, issue, pages and DOI
@@ -59,6 +60,22 @@ const bare = { citation: null, title: "Cruel optimism", authors: "Berlant", year
 assert.equal(plain(reference(bare)), "Berlant (2011). Cruel optimism.");
 assert.equal(shortCite(bare), "Berlant (2011)");
 assert.equal(sortName(bare), "berlant");
+
+// The title is a segment of its own, so the Evidence panel can make it the link. The reference reads the same.
+const titles = (it) => reference(it).filter((s) => s.title);
+assert.deepEqual(titles(item(article)), [{ text: "Riders on the storm", title: true }]);
+assert.deepEqual(titles(item(section)), [{ text: "Will unions survive?", title: true }]);
+assert.deepEqual(titles(bare), [{ text: "Cruel optimism", italic: true, title: true }]);
+for (const type of ["book", "bookSection", "journalArticle", "conferencePaper", "report", "thesis", "webpage"]) {
+  const it = item({ ...base, item_type: type, title: "A title", year: 2020, container: "C", publisher: "P", creators: [author("A", "B")] });
+  assert.deepEqual(titles(it).map((s) => s.text), ["A title"], type);
+}
+
+// The map window, Compare and thing pages are shelved: no screen that stays opens them.
+for (const file of ["App.tsx", "features/desk/Bibliography.tsx", "features/desk/Evidence.tsx", "features/desk/DeskShell.tsx", "features/sources/SourcesPanel.tsx", "features/library/LibraryManagementPanel.tsx"]) {
+  const source = readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
+  assert.ok(!/data-open-map|openGraph|setCompare|graph\/(Compare|Chips|ThingPage|ReviewList|CorrectionsList|window)/.test(source), file);
+}
 
 console.log("desk checks passed");
 
@@ -121,3 +138,20 @@ assert.match(md, /^# Pathfinder: courier strikes\n\nSearched 11 October 2026 in 
 assert.match(md, /## Strikes\n\n1\. Tassinari, A\.[^\n]*\n   - “Couriers used WhatsApp” \(p\. 3\)/);
 assert.match(md, /## Platforms\n\n2\. Woodcock[^\n]*\n\n## Pinned passages/);
 assert.match(md, /## Pinned passages\n\n- Tassinari et al\. \(2020\), p\. 3: “Couriers used WhatsApp”/);
+
+// Why a connected paper is listed: non-zero parts only, "1 of the results above" for one
+assert.equal(linkedReason({ cited_by: 3, cites: 0, shared: 0 }), "Cited by 3 of the results above");
+assert.equal(linkedReason({ cited_by: 1, cites: 2, shared: 1 }),
+  "Cited by 1 of the results above · Cites 2 of the results above · Shares a method, dataset or source with 1 of the results above");
+
+// Connected papers that arrive after the list: added to the search that asked, never to another's results
+const first = { query: "riders", items: [{ item_id: "1" }, { item_id: "2" }] };
+const late = { connected: [{ item_id: "9" }], linked: { 2: { cited_by: 1, cites: 0, shared: 0 } } };
+const shown = withConnected(first, first, late);
+assert.deepEqual(shown.connected, [{ item_id: "9" }]);
+assert.deepEqual(shown.items, [{ item_id: "1" }, { item_id: "2", linked: { cited_by: 1, cites: 0, shared: 0 } }]);
+assert.equal(first.connected, undefined); // the result it was given is not changed
+const second = { query: "unions", items: [{ item_id: "1" }] };
+assert.equal(withConnected(second, first, late), second); // the answer is for the earlier search
+assert.equal(withConnected(null, first, late), null);
+assert.deepEqual(withConnected(first, first, { connected: [], linked: {} }).connected, []); // none found: nothing to show

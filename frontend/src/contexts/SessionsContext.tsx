@@ -17,7 +17,8 @@ type SessionsShape = {
     customTitle?: string,
     userMessageId?: string,
     assistantMessageId?: string,
-    reasoning?: string
+    reasoning?: string,
+    fromApp?: boolean
   ) => void;
   appendMessage: (sessionId: string, message: Message) => void;
   updateSessionTitle: (sessionId: string, newTitle: string) => void;
@@ -141,7 +142,8 @@ export const SessionsProvider: React.FC<React.PropsWithChildren> = ({ children }
     customTitle?: string,
     userMessageId?: string,
     assistantMessageId?: string,
-    reasoning?: string
+    reasoning?: string,
+    fromApp?: boolean
   ) {
     const createdAt = nowISO();
     const userMsg: Message = { 
@@ -157,7 +159,8 @@ export const SessionsProvider: React.FC<React.PropsWithChildren> = ({ children }
       createdAt,
       sources: responseSources,  // Attach sources to assistant message
       timestamp: Date.now(),
-      reasoning  // Include reasoning if present
+      reasoning,  // Include reasoning if present
+      fromApp
     };
     const title = customTitle || (initialUserQuestion || "New session").slice(0, 80);
     const s: Session = {

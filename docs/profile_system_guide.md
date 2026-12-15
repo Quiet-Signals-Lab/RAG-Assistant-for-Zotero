@@ -90,6 +90,9 @@ Each profile has its own folder with:
 - `settings.json` - Settings (API keys, models, etc.)
 - `sessions.json` - Chat history
 - `chroma/` - Vector database for document embeddings
+- `desk.json` - Pins and the query log of Search
+- `graph.json` - Your corrections to connections between papers (created when first saved)
+- `graph_answers.sqlite3` - A cache of language model answers for Connections; it can be rebuilt
 
 ## Best Practices
 

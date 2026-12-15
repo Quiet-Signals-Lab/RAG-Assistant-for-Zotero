@@ -4,6 +4,9 @@ export interface Citation {
   authors?: string;
   year?: string | number;
   pdf_path?: string;
+  item_id?: string;
+  item_key?: string; // "" when unknown
+  group_id?: number | null; // set for a group library
 }
 
 export interface Snippet {
@@ -22,6 +25,7 @@ export interface ChatResponse {
   snippets: Snippet[];
   generated_title?: string | null;
   reasoning?: string; // Optional AI reasoning steps (e.g., from <think> tags)
+  from_app?: boolean; // the application wrote this reply, no model was asked
 }
 
 export interface ChatRequest {

@@ -3,7 +3,7 @@
 import fitz
 import pytest
 
-from backend.chunking import CAP_CHARS, TARGET_CHARS, chunk_blocks, context_header, kind_of
+from backend.chunking import CAP_CHARS, TARGET_CHARS, chunk_blocks, context_header, kind_of, reference_text
 from backend.pdf import PDF
 
 BODY = ("The quick brown fox jumps over the lazy dog near the river bank while the sun sets slowly. "
@@ -131,3 +131,21 @@ def test_extract_blocks_cleans_and_marks_structure(paper):
     assert [b["page"] for b in blocks if b["text"].startswith("Second page")] == [2]
     body = [b for b in blocks if not b["heading"]]
     assert all("Body text" not in b["text"] or b["page"] == 1 for b in body)
+
+
+# Named apart from BODY and REFS above, which other tests in this file use.
+PAPER_BODY = ("We study how propaganda techniques are used in news articles, and we show that a model which "
+              "is trained on fragments can find them. This is because the techniques are local, and they are "
+              "not spread over the whole article, which is what earlier work assumed.")
+PAPER_REFS = ("[1] S. Hochreiter and J. Schmidhuber. Long short-term memory. Neural computation, 9(8):1735-1780, 1997. "
+              "[2] Y. LeCun, Y. Bengio, and G. Hinton. Deep learning. Nature, 521, pp. 436-444, 2015.")
+
+
+def test_reference_text_joins_only_reference_chunks():
+    blocks = [
+        {"page": 1, "text": "Introduction", "heading": True}, {"page": 1, "text": PAPER_BODY, "heading": False},
+        {"page": 9, "text": "References", "heading": True}, {"page": 9, "text": PAPER_REFS, "heading": False},
+    ]
+    text = reference_text(chunk_blocks(blocks, "A paper"))
+    assert "Long short-term memory" in text and "We study" not in text
+    assert reference_text(chunk_blocks(blocks[:2], "A paper")) == ""

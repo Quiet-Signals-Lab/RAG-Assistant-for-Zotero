@@ -1,8 +1,10 @@
 /**
  * Smoke test for the interface switch: the app must render, switch from search to
  * the chat and back (through Settings and through the header's mode switch), survive a
- * reload in each mode, and do one search and one chat turn, with no console error,
- * failed load or renderer crash along the way. The stored interface setting is put back.
+ * reload in each mode, and do chat turns (one the library answers, one it cannot cover) and one search, with no console error,
+ * failed load or renderer crash along the way. It also checks what the shelved graph screens must no longer show (no "Open map"
+ * or "Compare"), that the connected papers arrive in a second step without taking focus, that the passages panel has its
+ * "Connected papers" tab, and that Library shows its build section without a review list. The stored interface setting is put back.
  *
  *   npm run smoke:ui            # needs the backend on :8000 and Vite on :5173 (npm run dev)
  *   npm run smoke:ui -- --no-chat   # skip the chat turn (no model set up)
@@ -19,6 +21,8 @@ const APP = arg("--app", "http://localhost:5173/");
 const API = arg("--api", "http://localhost:8000");
 const NO_CHAT = process.argv.includes("--no-chat");
 const QUERY = arg("--query", "learning");
+const CHAT = arg("--chat", "What are the central themes in the current LLM de-anonymisation research?"); // something the library answers
+const UNCOVERED = arg("--uncovered", "what is the chemistry behind sourdough fermentation?"); // nothing in a research library covers this
 
 const problems = [];
 const warnings = [];
@@ -92,11 +96,39 @@ async function main() {
     await until("chat renders after a reload", `!!document.querySelector(".desk .chat-input__textarea")`);
 
     if (!NO_CHAT) {
-      await js(`document.querySelector(".chat-input__textarea").focus()`);
-      wc.insertText(`What does my library say about ${QUERY}?`);
-      await wait(300);
-      await js(`document.querySelector(".chat-input__textarea").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))`);
-      await until("chat turn gets an answer or an error message", `!!document.querySelector(".message--assistant:not([aria-busy]), .chat-view__error")`, 90000);
+      const answers = () => js(`document.querySelectorAll(".message--assistant:not([aria-busy])").length`);
+      const ask = async (name, text, ms) => {
+        const had = (await answers()) || 0;
+        await js(`document.querySelector(".chat-input__textarea").focus()`);
+        wc.insertText(text);
+        await wait(300);
+        await js(`document.querySelector(".chat-input__textarea").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))`);
+        const started = Date.now();
+        const ok = await until(name, `document.querySelectorAll(".message--assistant:not([aria-busy])").length > ${had} || !!document.querySelector(".chat-view__error")`, ms);
+        steps.push(`     ${((Date.now() - started) / 1000).toFixed(1)} s`);
+        if (await js(`!!document.querySelector(".chat-view__error")`)) problems.push(`${name}: the chat showed an error`);
+        return ok;
+      };
+      const lastAnswer = `[...document.querySelectorAll(".message--assistant:not([aria-busy])")].pop()`;
+
+      // A new session, so the turns neither join the owner's last conversation nor inherit its scope.
+      await click(".sessions > button");
+      await click(".sessions__head .btn--primary");
+      await until("a new session is open", `!document.querySelector(".sessions__menu") && !document.querySelector(".message")`);
+      // Items attached as context scope the answer, and the fixed reply only covers the whole library.
+      const scoped = await js(`!!document.querySelector(".chat-view__scope")`);
+      if (scoped) warnings.push("the chat is scoped to attached items (the context tray), so the uncovered-question check was skipped; clear the context to run it");
+      await ask("chat turn gets an answer", CHAT, 90000);
+      if (!(await js(`!!${lastAnswer}?.querySelector(".citation-ref a[href^='zotero://']")`))) problems.push("the chat answer has no source number linking to a source");
+      else steps.push("ok   the chat answer has a source number that links to a source");
+
+      // The library cannot cover this: a fixed reply, with no model call, so it comes back at once.
+      if (!scoped) {
+        const started = Date.now();
+        await ask("an uncovered question gets the fixed reply", UNCOVERED, 20000);
+        if (!(await js(`/matched this closely enough to answer from/.test(${lastAnswer}?.textContent || "")`))) problems.push(`the uncovered question did not get the fixed reply, but: ${(await js(`(${lastAnswer}?.textContent || "").slice(0, 200)`))}`);
+        if (Date.now() - started > 10000) problems.push(`the fixed reply took ${((Date.now() - started) / 1000).toFixed(1)} s, which means a model was called`);
+      }
     }
 
     // The mode switch in the header
@@ -118,6 +150,37 @@ async function main() {
     await wait(300);
     await click("form[role=search] button[type=submit]");
     await until("a search returns and the reading shows", `!!document.querySelector(".reading") && !document.querySelector(".loading-rule")`, 90000);
+
+    // The list comes first; the connected papers follow from a second request.
+    const noShelved = `![...document.querySelectorAll("button, a, [role=button]")].some((el) => /^(Open map|Compare)$/.test((el.textContent || "").trim())) && !document.querySelector("[data-open-map], [data-compare]")`;
+    await until("a search returns its list", `!!document.querySelector(".bibliography .row__select")`, 90000);
+    const listAt = Date.now();
+    const focusAtList = await js(`(() => { const a = document.activeElement; window.__focusAtList = a; return a && a !== document.body ? a.tagName + "." + a.className : "body"; })()`);
+    steps.push(`     list shown; quiet line ${(await js(`document.body.innerText.includes("Looking for connected papers")`)) ? "present" : "absent"}`);
+    await until("the quiet line gives way to the connected block, or to nothing", `!document.body.innerText.includes("Looking for connected papers")`, 20000);
+    steps.push(`     ${((Date.now() - listAt) / 1000).toFixed(1)} s after the list`);
+    const connectedShown = await js(`!!document.querySelector("[aria-label='Connected to these results']")`);
+    steps.push(`     connected block: ${connectedShown ? "shown" : "none for this search"}`);
+    if (await js(`document.activeElement !== window.__focusAtList || !!document.activeElement.closest("[aria-label='Connected to these results'], .bibliography__status")`)) {
+      problems.push(`focus moved when the connected papers arrived (it was on ${focusAtList})`);
+    }
+    if (!(await js(noShelved))) problems.push("Search still offers Open map or Compare");
+
+    // The passages panel of the first result. A search with no results has no tab to open.
+    await click(".bibliography .row__select");
+    if (await until("the passages panel has a Connected papers tab", `/^Connected papers/.test(document.querySelector(".evidence [data-tab='connected']")?.textContent || "")`)) {
+      await click(".evidence [data-tab='connected']");
+      await until("connected papers shows a list or says why it is empty", `!!document.querySelector(".connected .connected__group, .connected .connected__empty")`);
+      if (!(await js(noShelved))) problems.push("the passages panel still offers Open map or Compare");
+    }
+
+    // Library: the build section, and none of the review lists that were shelved.
+    await click("button[aria-label='Library and index']");
+    await until("Library shows its build section", `!!document.querySelector("#graph-build-title")`);
+    if (await js(`!!document.querySelector(".review, .review__answers, #corrections-title")`)) problems.push("Library still shows a review or corrections list");
+    // The two automatic steps show once the status has loaded; the model steps and their "Look for" list are shelved.
+    await until("the build section lists its two steps", `document.querySelectorAll("section[aria-labelledby='graph-build-title'] .build-steps > li").length === 2`);
+    if (await js(`/What passages are about|Methods, datasets and sources|Look for/.test(document.querySelector("section[aria-labelledby='graph-build-title']").textContent)`)) problems.push("Library still shows the model steps");
   } finally {
     await settings({ interfaceMode: before });
   }

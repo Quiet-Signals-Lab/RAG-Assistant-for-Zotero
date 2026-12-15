@@ -1,6 +1,9 @@
 """The reference desk's model jobs. See backend/clerk.py for how a job runs.
 
 READ_QUERY  reads a request into topic and scope, choosing from the library's vocabulary.
+READ_TURN   writes what to search for when a chat turn names no topic of its own (backend/turn.py reads its kind).
+READ_KIND   reads the kind of a chat turn the rules left as a plain question (backend/turn.py).
+KEEP_SOURCE asks whether one source's best passage is about what a chat turn asked; it can only remove a source.
 NOTE        writes one indicative sentence about an item's passages, checked by entailment.
             Not run by the desk since 2026-10-13 (too costly per result); kept for
             scripts/eval_clerk.py and the measured-model register.
@@ -17,7 +20,7 @@ from collections import Counter
 from datetime import date
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from backend import query_reader
+from backend import query_reader, turn
 from backend.clerk import GuardFailure, Job
 from backend.desk import query_terms, stem, title_words
 
@@ -275,6 +278,165 @@ def read_query_input(query: str, vocab: Dict[str, Any], today: date) -> Dict[str
         "library_spans": [list(sp) for sp in spans],
         "candidates": query_reader.candidates(query, vocab, library_reading),
     }
+
+
+# ---------------------------------------------------------------------- #
+# READ_TURN                                                                #
+# ---------------------------------------------------------------------- #
+
+def _read_turn_prompt(d: Dict[str, Any]) -> str:
+    earlier = " | ".join(f'"{q}"' for q in d["earlier"]) or "none"
+    return f"""Write what to search a researcher's library for, from the latest message in a conversation.
+
+Earlier questions: {earlier}
+Topic so far: "{d['topic']}"
+Latest message: "{d['message']}"
+
+Field:
+- topic: one short search phrase. Keep the message's own words, and add the words of the topic so far that it needs to stand alone: "the research", "it" and "this topic" point at that topic. Leave out instructions such as "search" or "tell me".
+
+Example: topic so far "privacy risks of language models", message "What are the limitations of the research?" gives topic "limitations of research on privacy risks of language models"."""
+
+
+_READ_TURN_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["topic"],
+    "properties": {"topic": {"type": "string"}},
+}
+
+
+def _read_turn_skip(d: Dict[str, Any]) -> str:
+    if turn.carries_topic(d["message"]):
+        return "the message names its own topic"
+    # "Search wider" must mean the same thing every time, whatever model is loaded.
+    if d["rules"]["kind"] == "wider":
+        return "the rules read an instruction to search wider"
+    return ""
+
+
+def _read_turn_guard(out: Dict[str, Any], d: Dict[str, Any]) -> Dict[str, Any]:
+    """The kind (and the task and lens) are always the rules': asked for the kind, Qwen3 8B called a message about attached papers
+    "wider" (2026-12-10). The model writes the search phrase, and only from words it was given."""
+    topic = " ".join(str(out.get("topic") or "").split())[:300]
+    known = _words(" ".join([d["message"], d["topic"], *d["earlier"]]))
+    if not _words(topic) or not _words(topic) <= known:
+        raise GuardFailure("the topic has words from neither the message nor the conversation")
+    # The same model returned "current limitations of the research" for a message that is about the
+    # conversation's topic: the one thing it was asked to add.
+    about = set(turn.own_terms(d["topic"]))
+    if about and not about & set(turn.own_terms(topic)):
+        raise GuardFailure("the topic leaves out what the conversation is about")
+    return {**d["rules"], "topic": topic}
+
+
+READ_TURN = Job(
+    name="read_turn",
+    prompt=_read_turn_prompt,
+    schema=_READ_TURN_SCHEMA,
+    guard=_read_turn_guard,
+    fallback=lambda d: d["rules"],
+    skip=_read_turn_skip,
+    max_tokens=100,
+    timeout=12.0,
+)
+
+
+# ---------------------------------------------------------------------- #
+# READ_KIND                                                                #
+# ---------------------------------------------------------------------- #
+
+# Frozen, written looking at conversations c01-c40 of the labelled turns only (scripts/eval_reading.py).
+KIND_PROMPT = """You sort one message from a chat with a person's research library into one kind of request.
+
+question: asks about the subject itself: a fact, an explanation, how something works, a limitation, a method, a name, a comparison of ideas. A broad-sounding question about one point (limitations, open problems, standard fixes, other methods that exist) is still a question.
+overview: asks for a summary of a whole field or of what the library holds on it: its main themes, approaches or debates, the state of the research, the big picture.
+wider: an instruction to search the library again, more widely, or to bring up more or other papers than the ones already found. It is not a question about the subject.
+sources: asks about the papers already shown in this chat (which one, the second one, compare those two, who wrote it, what do they test on), not about the subject itself. Only possible when papers have already been shown.
+
+Example wordings. question: "why does dropout reduce overfitting?", "and does it work for small datasets too?", "what other regularisers are there?". overview: "give me the big picture on federated learning", "what are the main themes in protein folding research?". wider: "look further", "search again, more broadly", "are there any other papers in the library?". sources: "which of those is newest?", "does the first one use real data?".
+
+Topic of the chat so far: {topic}
+Papers already shown in this chat: {shown}
+Message: {message}
+
+Answer with exactly one word: question, overview, wider or sources. /no_think"""
+
+
+def _read_kind_guard(out: Dict[str, Any], d: Dict[str, Any]) -> str:
+    """One of the four kinds, but a model may only widen a plain question: "wider" needs a topic to widen, and "sources"
+    is never taken. A `sources` turn searches the papers already cited first, so a question read as one never found the
+    paper that answers it (c42 and c43, labelled turns, 2026-12-14); the rules read `sources` by their patterns alone."""
+    if out["kind"] == "wider" and not d["topic"]:
+        raise GuardFailure("nothing has been searched yet to search wider than")
+    if out["kind"] == "sources":
+        raise GuardFailure("the rules read a question about the papers already shown, never the model")
+    return out["kind"]
+
+
+# Asked only about a message the rules read as `question`, the kind they fall back on: on conversations the rules were
+# not tuned on this read 96 of 105 turns right against 83 (scripts/eval_reading.py). The rules' own patterns decide the rest.
+READ_KIND = Job(
+    name="read_kind",
+    prompt=lambda d: KIND_PROMPT.format(topic=d["topic"] or "(none yet)", shown="yes" if d["has_sources"] else "no", message=d["message"]),
+    schema={"type": "object", "additionalProperties": False, "required": ["kind"],
+            "properties": {"kind": {"type": "string", "enum": list(turn.KINDS)}}},
+    guard=_read_kind_guard,
+    fallback=lambda d: "question",
+    max_tokens=20,
+    timeout=12.0,
+)
+
+
+def read_turn_input(message: str, topic: str, earlier: List[str], has_sources: bool) -> Dict[str, Any]:
+    """Everything READ_TURN needs: the message, the conversation's topic and questions, and the rules' reading."""
+    message = " ".join((message or "").split())
+    return {
+        "message": message,
+        "topic": topic,
+        "earlier": [" ".join(q.split())[:200] for q in earlier[-3:]],
+        "has_sources": has_sources,
+        "rules": turn.read(message, topic, has_sources),
+    }
+
+
+# ---------------------------------------------------------------------- #
+# KEEP_SOURCE                                                              #
+# ---------------------------------------------------------------------- #
+
+# Frozen. Written looking at conversations c01-c40 of the labelled turns (scripts/eval_sources.py); a first wording that
+# judged the passage alone removed papers whose best passage was a list of affiliations. Asked about sources scoring under
+# 5.4 it removed 3 of 168 answering sources and left every turn one, and removed 17 of 35 sources on questions the library
+# does not cover (2026-12-15).
+KEEP_PROMPT = """A researcher asked their own library a question, and the search returned this paper with the passage below. Decide whether the paper is about what they asked. Judge by its title and the passage together.
+
+yes: the title or the passage is about the subject of the question, even if it covers only part of it or gives background on it.
+no: both are about something else. They only share a word or a broad field with the question, or use the word in another sense.
+
+Question: {question}
+Paper: {title}
+Passage: {passage}
+
+Answer with exactly one word: yes or no. /no_think"""
+
+
+def keep_source_input(question: str, title: str, passage: str) -> Dict[str, Any]:
+    """What KEEP_SOURCE is asked: the question on one line, and the passage cut to what one screen holds."""
+    return {"question": " ".join((question or "").split())[:400], "title": " ".join((title or "").split())[:200],
+            "passage": " ".join((passage or "").split())[:1600]}
+
+
+# A small model is lenient as a judge, so it is trusted only to veto: any other reply, a timeout or no model keeps the source.
+KEEP_SOURCE = Job(
+    name="keep_source",
+    prompt=lambda d: KEEP_PROMPT.format(question=d["question"], title=d["title"] or "Untitled", passage=d["passage"]),
+    schema={"type": "object", "additionalProperties": False, "required": ["keep"],
+            "properties": {"keep": {"type": "string", "enum": ["yes", "no"]}}},
+    guard=lambda out, d: out["keep"] == "yes",
+    fallback=lambda d: True,
+    max_tokens=20,
+    timeout=8.0,
+)
 
 
 # ---------------------------------------------------------------------- #

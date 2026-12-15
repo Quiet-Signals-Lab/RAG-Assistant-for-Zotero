@@ -249,12 +249,9 @@ pre {
 
 /* [1] [2]: the citation numbers that tie a sentence to a source. */
 .citation-ref {
-  font: 500 11px var(--font-sans);
+  font: 500 12px var(--font-sans);
   color: var(--ink-3);
   margin: 0 1px;
-  text-decoration: underline;
-  text-decoration-color: var(--brass);
-  text-underline-offset: 2px;
 }
 
 .message__actions {
@@ -395,6 +392,19 @@ pre {
   text-decoration: underline;
   text-decoration-color: var(--brass);
   text-underline-offset: 3px;
+}
+
+/* A paper's name that shows the item in Zotero. */
+.zotero-link {
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--brass);
+  text-underline-offset: 3px;
+}
+
+.zotero-link:hover {
+  text-decoration-color: currentColor;
 }
 
 /* Visually hidden, still read by screen readers. */

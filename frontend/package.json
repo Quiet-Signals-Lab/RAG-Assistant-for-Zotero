@@ -9,10 +9,11 @@
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
     "lint": "eslint src",
-    "test": "node --experimental-strip-types --no-warnings scripts/desk.check.mjs && node --experimental-strip-types --no-warnings scripts/chat.check.mjs && node --experimental-strip-types --no-warnings scripts/csl.check.ts"
+    "test": "node --experimental-strip-types --no-warnings scripts/desk.check.mjs && node --experimental-strip-types --no-warnings scripts/chat.check.mjs && node --experimental-strip-types --no-warnings scripts/csl.check.ts && node --experimental-strip-types --no-warnings scripts/graph.check.mjs && node --experimental-strip-types --no-warnings scripts/graph-window.check.mjs && node --experimental-strip-types --no-warnings scripts/graph-model.check.mjs && node --experimental-strip-types --no-warnings scripts/graph-things.check.mjs"
   },
   "dependencies": {
     "citeproc": "^2.4.63",
+    "cytoscape": "3.34.5",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-markdown": "^10.1.0",

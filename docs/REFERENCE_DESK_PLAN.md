@@ -181,7 +181,7 @@ Factor, then delete. The retrieval half of `chat()` becomes a function; the desk
 | `embed_utils.rerank_passages` | keep | Add per-model calibration parameters |
 | `vector_db.py` | keep | Add metadata-only query; trigram later |
 | `profiles/{id}/sessions` | reuse | Query-log entries in the same blob; old chat sessions exported to JSON once, then dropped |
-| `query_condenser.py`, conversation_store trimming, hybrid message builders, ResponseValidator meta-response checks | legacy mode | Kept for the legacy chat mode; deleted when the toggle is retired |
+| `query_condenser.py`, conversation_store trimming, hybrid message builders, ResponseValidator meta-response checks | legacy mode | Kept for the legacy chat mode; deleted when the toggle is retired (`query_condenser.py` has since been deleted) |
 | `academic_prompts.py` | shrink | Six short job prompts; keep provider-specific system prompt handling |
 
 ### Frontend

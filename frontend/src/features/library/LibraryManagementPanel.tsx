@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { apiFetch } from '../../api/client';
 import { useSettings } from '../../contexts/SettingsContext';
+import BuildSection from '../graph/BuildSection';
 import type { IndexStats } from '../../types/desk';
 import '../../styles/library-management.css';
 
@@ -481,6 +482,8 @@ const LibraryManagementPanel: React.FC = () => {
           {exclusionMessage && <p className="desk-notice">{exclusionMessage}</p>}
           {exclusionError && <p className="desk-notice desk-notice--error">{exclusionError}</p>}
         </section>
+
+        <BuildSection indexing={indexing} />
 
         <details className="lib-section lib-section-last lib-advanced">
           <summary>Advanced</summary>

@@ -30,6 +30,11 @@ contextBridge.exposeInMainWorld('electron', {
   // External links
   openExternal: (url: string) => ipcRenderer.invoke('open-external', url),
 
+  // The map window
+  openGraphWindow: (itemIds: string[]) => ipcRenderer.invoke('open-graph-window', itemIds),
+  sendGraphAction: (action: unknown) => ipcRenderer.send('graph-action', action),
+  onGraphAction: (callback: (action: unknown) => void) => subscribe('graph-action', callback),
+
   // Auto-updater event listeners
   onUpdateChecking: (callback: () => void) => subscribe('update-checking', () => callback()),
 

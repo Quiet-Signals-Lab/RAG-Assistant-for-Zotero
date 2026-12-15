@@ -3,6 +3,7 @@ import { useSessions } from "../../contexts/SessionsContext";
 import { useResponseSelection } from "../../contexts/ResponseSelectionContext";
 import type { Source, Snippet } from "../../types/session";
 import { Highlighted } from "../desk/parts";
+import { ZoteroLink } from "../../components/ui/ZoteroLink";
 
 /**
  * SnippetsPanel displays the passages behind the selected answer, grouped by
@@ -66,7 +67,8 @@ const SnippetsPanel: React.FC = () => {
         Array.from(groupedSnippets.values()).map(({ source, snippets }) => (
           <section key={source.documentId} className="evidence-source">
             <h3 className="evidence-source__title">
-              <span className="evidence-source__cite">[{source.documentId}]</span> {source.title}
+              <span className="evidence-source__cite">[{source.documentId}]</span>{" "}
+              <ZoteroLink itemKey={source.itemKey} groupId={source.groupId}>{source.title}</ZoteroLink>
             </h3>
             <p className="evidence-source__meta">
               {source.author}

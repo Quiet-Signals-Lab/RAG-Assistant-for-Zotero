@@ -22,6 +22,9 @@ export type Source = {
   zoteroKey?: string;
   localPdfPath?: string;
   authors?: string; // Backward compatibility with full authors list
+  itemId?: string;
+  itemKey?: string; // what Zotero needs to show the item
+  groupId?: number; // set for a group library
 };
 
 export type Message = { 
@@ -32,6 +35,7 @@ export type Message = {
   sources?: Source[];  // Response-scoped sources
   timestamp?: number;  // When response was generated
   reasoning?: string;  // Optional AI reasoning steps
+  fromApp?: boolean;   // The application wrote this reply; messages saved without it were the model's
 };
 
 export type Session = {

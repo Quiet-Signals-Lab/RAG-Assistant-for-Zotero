@@ -50,9 +50,11 @@ an optional `skip`. `Clerk.run(job, data)` never raises:
 
 Hybrid reasoning models think before they answer unless told not to, and a
 job's small token budget runs out mid-thought: Qwen3 1.7B returned empty replies
-for all ten notes. Ollama receives `think: false`; for servers with an OpenAI API
-the clerk appends Qwen3's `/no_think` switch to the system prompt of hybrid
-Qwen3 models (not the 2507 Instruct models, which do not think).
+for all ten notes. Ollama receives `think: false`, and LM Studio
+`reasoning_effort: "none"` for hybrid Qwen3 models (`backend/model_providers/`);
+for other servers with an OpenAI API, and older LM Studio, the clerk appends
+Qwen3's `/no_think` switch to the system prompt of hybrid Qwen3 models (not the
+2507 Instruct models, which do not think).
 
 The system prompt is shared and short: the clerk describes requests and
 documents, never answers questions or states facts about the world, uses only what
@@ -185,6 +187,145 @@ group in two to four words. A label must reuse a word from its group's titles or
 tags; otherwise, and without a model, the label is the tag most of the group
 shares, else its most common title word.
 
+### Reading a map request (`MAP_REQUEST`): in the map window
+
+The reader types what the map should show ("only citations since 2019, in my thesis
+collection") and the model fills the map's settings: which kinds of link, a first and
+last year, and one collection. It is asked only to choose from values that exist on
+the map, and only the collections that share a word with the request are listed, since
+a long list of names is what small models copy from.
+
+The guard starts from the settings as they were and changes a field only when the
+request backs it: a kind that shares a word with the request through its id or label
+("citations" meets "Cites, cited by"); a year within one of a four-digit year written
+in the request; a collection that is on the list and shares a word with the request.
+Years the wrong way round are refused. The fallback changes nothing and the window
+says so, so a reader without a model is pointed back to the controls.
+
+No model has been measured on this job yet; `scripts/eval_clerk.py` has the cases.
+
+### Reading a chat turn (`READ_TURN`): before a chat's search
+
+Runs in RAG Chat from the second turn, and only when the message names no topic of its own ("What are
+the limitations of the research?"). The model writes the phrase to search for. What kind of turn it is
+(a question, an overview, a wider search, about the sources discussed) is decided by rules in
+`backend/turn.py` and never by the model. It uses its own clerk, which may use a cloud provider: the
+chat already sends the question and its passages there.
+
+- **Skipped** when the message names its own topic, and for an instruction to search wider: "Search
+  wider" must mean the same thing whatever model is loaded.
+- **Guard: only the conversation's words.** Every content word of the phrase comes from the message, the
+  topic so far or the earlier questions.
+- **Guard: the topic is kept.** The phrase holds at least one word of the conversation's topic. Qwen3 8B
+  returned "current limitations of the research" for that message, the one thing it was asked to add
+  (2026-12-10 session replay).
+- **Fallback:** the message with the topic in brackets after it.
+
+Not yet in `scripts/eval_clerk.py`: the guard conditions come from one replayed session.
+
+### Reading the kind of a chat turn (`READ_KIND`): before a chat's search
+
+Runs in RAG Chat on a message the rules in `backend/turn.py` read as a plain question, which is
+what they fall back on; a message one of their patterns matched is not asked about. The model
+answers with one word: question, overview, wider or sources. It uses the same clerk as `READ_TURN`.
+Its prompt is frozen, written looking at 40 labelled conversations only.
+
+- **Guard: a model may only widen a plain question.** "Wider" needs a topic to widen, so it is
+  refused when nothing has been searched yet. "Sources" is never taken from the model: a turn about the sources
+  already shown searches those first, and a question read that way never found the paper that
+  answers it (two cases in the labelled turns, 2026-12-14). The rules alone read `sources`.
+- **Fallback:** question, which is what the rules had read.
+
+On conversations the rules were not tuned on, the model read 96 of 105 turns right against 83
+for the rules alone (`scripts/eval_reading.py`).
+
+### Keeping a source for a chat turn (`KEEP_SOURCE`): before a chat's answer
+
+Runs in RAG Chat on each paper whose best passage scores under 5.4, the cut-off for Search's
+"strong" band, asking whether the paper is about what the reader asked, from its title and that
+passage. The first eight such papers are asked, in the order the search ranked them; the rest stay.
+The reply is yes or no. Papers attached by the reader, and turns about the sources already shown,
+are not asked about.
+
+- **Guard: the model can only remove.** Only "yes" keeps the paper.
+- **Fallback:** keep the paper. With no model set up, an unusable reply or a timeout, nothing is
+  removed.
+
+Asked about papers under that score, it removed 3 of 168 answering sources and left every turn
+one, and removed 17 of 35 sources on questions the library does not cover (2026-12-15). The first
+wording judged the passage alone and removed papers whose best passage was a list of
+affiliations. The prompt is frozen, written looking at the same 40 labelled conversations.
+
+### Passage aspect and Pick aspect passage (Connections): in the Library's Connections section
+
+Two jobs label the links between papers. They run only from the Library's Connections
+section, never during a search, and nothing a model writes is shown: each only chooses a
+value from a list.
+
+- **`PASSAGE_ASPECT`** asks which part of a paper a passage (up to 1,500 characters, with
+  its heading) is mainly about: `problem`, `method`, `data`, `finding`, or `none`. The
+  guard accepts only one of those five. The fallback is the passage's heading, read with
+  the table below, or `none`.
+- **`PICK_ASPECT_PASSAGE`** shows up to five of a paper's passages, numbered from 1, and
+  asks which best states the paper's problem, method, data or main finding; 0 means none
+  of them does. The guard accepts only a number on the list or 0. The job is skipped when
+  there are no passages. The fallback is the first passage whose heading names that
+  aspect, else 0.
+
+A leading number or Roman numeral is dropped from the heading, it is lowercased, and the
+aspect whose words appear earliest wins, so "Materials and Methods" is a method and
+"Data and methods" is data. A heading that matches none ("Related work", "Experiments",
+"Background", none at all) gives `none`.
+
+| Aspect | Heading words |
+| --- | --- |
+| method | materials and methods, method(s), methodology, approach, experimental setup, procedure(s), model(s), architecture, implementation, study design |
+| data | data, dataset(s), corpus/corpora, materials, sources, archive(s), participants, sample(s) |
+| finding | result(s), findings, discussion, conclusion(s), evaluation |
+| problem | introduction, motivation, problem, research question(s), objective(s), aim(s) |
+
+`scripts/eval_clerk.py` scores both against the fixture cases and prints, for each job,
+`correct n/N (fallback alone m): helps` or `does not help`. "Helps" means the model got
+more fixture cases right than the heading fallback. Cases whose heading misleads (a method
+stated in an Introduction, a finding in an abstract with no heading, background under
+Methods) are where a model can help; the cases were written for the set and dedicated
+CC0 1.0. The script also times the two jobs and projects a day's work for a thousand
+papers (`backend/graph/aspects.py`), and suggests how many labelled links each paper
+should get.
+
+No model has been measured on these jobs yet.
+
+### Pick mentions, Describe mention, Same thing and Kind of (shared things)
+
+Four jobs build the shared things (`backend/graph/jobs.py`, `things.py`). They run only in
+the Connections build, never during a search. Nothing a model writes is shown: three only
+choose from numbered lists, and the one line Describe mention writes is embedded for matching
+and not kept in the graph tables (the profile's answer cache keeps it). A thing's name, its other wordings and every passage are quoted from the
+papers.
+
+- **`PICK_MENTIONS`** is shown a passage and a numbered list of phrases taken from it (acronym-like
+  tokens, runs of capitalised words, words after a cue such as "using"), and asked which name a
+  method, problem, dataset, measure, software, source, person, place or period, and whether the
+  passage uses it, compares against it or only mentions it. The guard accepts only a listed number,
+  a kind that was asked for and one of the three roles; any other answer is discarded whole. It is
+  skipped when no phrase qualifies. The fallback is no mentions.
+- **`DESCRIBE_MENTION`** asks for one line of at most 20 words saying what a phrase means in its
+  passage. The guard accepts one non-empty line of at most 25 words. The fallback is the sentence
+  the phrase sits in. The line is used only for matching, never shown, and not kept in the graph tables; the profile's answer cache keeps it so a rebuild need not ask again.
+- **`SAME_THING`** shows one passage and up to a handful of others, numbered, and asks which name
+  the same thing, not a similar one. The guard accepts only listed numbers (an empty list is a
+  valid answer). It is skipped when there are no others. The fallback is the others whose wording
+  is identical.
+- **`KIND_OF`** asks whether a mention is a kind of one of a few numbered candidates; 0 means none.
+  The guard accepts 0 or a listed number. It is skipped with no candidates. The fallback is 0.
+
+`scripts/eval_clerk.py` scores the first, third and fourth against the fixture cases, a pick being
+right only when it has the same set of (wording, kind, role) as `expect`, and prints `correct n/N
+(fallback alone m): helps` or `does not help`. Describe mention has no right answer, so its lines
+are printed for a hand read. The cases were written for the set and dedicated CC0 1.0.
+
+No model has been measured on these jobs yet.
+
 ### Order of work
 
 After the list appears, the frontend asks `POST /api/annotate` for the clerk's
@@ -208,6 +349,15 @@ query-reading cases come in four groups:
 
 The first three groups were used to develop the guards, so their scores are
 optimistic.
+
+`scripts/judge_things.py` measures the groups themselves, on a copy of an index folder, and
+never calls a model. `snapshot` writes which group each mention is in; `churn a.json b.json`
+prints the share of together-pairs that changed between two builds, overall and per kind;
+`sample` draws pairs from groups stratified by kind and size (2, 3-5, 6+ mentions), with as many
+control pairs, shuffled and unlabelled, into `pairs.csv` and `key.json`; `score` reads the
+judged `pairs.csv` back and prints, per stratum, the share of merged pairs judged the same
+thing and of control pairs judged the same (missed merges). The judge should be the reader, or a
+larger model only after it agrees with the reader on about 100 hand-checked pairs.
 
 ### Results
 
@@ -318,6 +468,10 @@ Clerk room. Each needs a model to do more than its fallback.
 `deskClerkCloud`, off by default: the clerk uses a cloud provider only when it is
 on. A key set up for legacy chat is not consent to send a query and up to thirty
 items' passages to that provider on every search. Local models need no switch.
+
+`graphCloud`, off by default, alone lets the two Connections jobs above use a cloud
+provider. `deskClerkCloud` does not cover them: they run over every paper in the library,
+not one search.
 
 With a local model, the annotate stream uses one worker: a local server answers
 one call at a time, so a second worker only queues work that the next search's

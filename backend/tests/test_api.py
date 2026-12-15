@@ -106,6 +106,15 @@ def test_changing_the_zotero_path_takes_effect_without_a_restart(client, tmp_pat
     assert bot._vocab is None
 
 
+def test_switching_to_an_existing_index_builds_its_connections_without_a_restart(client, monkeypatch):
+    c, bot, pm = client
+    pm.save_profile_settings.return_value = True
+    monkeypatch.setattr(main, "ChromaClient", Mock())
+    assert c.post("/api/settings", json={"embeddingModel": "other"}).status_code == 200
+    bot.wire_graph.assert_called_once_with()
+    bot.graph_builder.start.assert_called_once_with()
+
+
 def test_a_new_api_key_takes_effect_without_a_restart(client):
     c, bot, pm = client
     pm.save_profile_settings.return_value = True

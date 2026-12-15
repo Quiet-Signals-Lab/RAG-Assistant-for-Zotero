@@ -51,6 +51,8 @@ export interface Extract {
 export interface DeskItem {
   item_id: string;
   rank: number;
+  /** How many of the best results cite it, it cites, or share a method, dataset or source with it; absent when none do. */
+  linked?: { cited_by: number; cites: number; shared: number };
   score: number;
   band: Band;
   title: string;
@@ -66,6 +68,11 @@ export interface DeskItem {
   /** Other Zotero items that are the same work (same title, year and authors). */
   duplicates: string[];
   citation: Citation | null;
+}
+
+/** A paper linked to the results but absent from them, with how many of the best results it is linked to. Its rank is 0. */
+export interface ConnectedItem extends DeskItem {
+  linked: NonNullable<DeskItem["linked"]>;
 }
 
 export interface KnownItem {
@@ -94,6 +101,23 @@ export interface SearchRequest {
   item_ids?: string[];
   /** Items set aside: the source of "more like this", or rows the reader has already seen. */
   exclude_item_ids?: string[];
+  /** false leaves out the connected papers, which POST /api/search/connected then answers. */
+  connected?: boolean;
+}
+
+/** What POST /api/search/connected needs from the search it follows: its request's filters and set-aside items, and its answer's scope and items. */
+export interface ConnectedRequest {
+  manual_filters?: ScopeFilters;
+  exclude_item_ids?: string[];
+  topic: string;
+  extracted: ScopeFilters;
+  items: { item_id: string; band: Band }[];
+}
+
+export interface ConnectedResponse {
+  connected: ConnectedItem[];
+  /** The mark each listed item gets for its links to the best results, by item id. */
+  linked: Record<string, NonNullable<DeskItem["linked"]>>;
 }
 
 export interface SearchResponse {
@@ -110,6 +134,8 @@ export interface SearchResponse {
   };
   known_items: KnownItem[];
   items: DeskItem[];
+  /** Absent from an older backend, or when no graph is built. */
+  connected?: ConnectedItem[];
   see_also_count: number;
   timing_ms: { read?: number; retrieve: number; total: number };
 }

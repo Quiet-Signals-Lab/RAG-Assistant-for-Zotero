@@ -107,6 +107,8 @@ class MetadataMigration:
                 "collections": item.metadata.get("collections", ""),
                 "year":        year_of(item.metadata.get("date")),
                 "item_type":   item.metadata.get("item_type", ""),
+                "item_key":    item.metadata.get("key") or "",
+                "group_id":    item.metadata.get("group_id") or 0,  # 0 is My Library: Chroma rejects None
             }
         except Exception as e:
             logger.error(f"Failed to fetch metadata for item {item_id}: {e}")
@@ -162,6 +164,8 @@ class MetadataMigration:
                     "collections": updated_item_meta.get("collections") or "",  # Don't store None
                     "year": updated_item_meta.get("year"),
                     "item_type": updated_item_meta.get("item_type", ""),
+                    "item_key": updated_item_meta["item_key"],
+                    "group_id": updated_item_meta["group_id"],
                 }
                 
                 # Check if update is actually needed

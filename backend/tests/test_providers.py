@@ -267,3 +267,67 @@ def test_cloud_providers_keep_one_client_per_credentials():
     assert provider._get_client({"api_key": "k1"}) is a
     assert provider._get_client({"api_key": "k2"}) is not a
     assert get_provider("lmstudio")._get_client({}) is get_provider("lmstudio")._get_client({})
+
+
+def _chat_args(provider_id, model="qwen3:8b", **kwargs):
+    """What a provider's chat() sends: the Ollama JSON payload, or the LM Studio create() arguments."""
+    from types import SimpleNamespace
+    from unittest.mock import Mock, patch
+    from backend.model_providers import get_provider, Message
+    messages = [Message(role="user", content="hi")]
+    if provider_id == "ollama":
+        with patch("backend.model_providers.ollama.requests.post") as post:
+            post.return_value.json.return_value = {"message": {"content": "ok"}}
+            get_provider("ollama").chat({}, model, messages, **kwargs)
+        return post.call_args.kwargs["json"]
+    provider = get_provider("lmstudio")
+    client = Mock()
+    message = SimpleNamespace(content="ok", model_extra=None)
+    client.chat.completions.create.return_value = SimpleNamespace(choices=[SimpleNamespace(message=message)])
+    with patch.object(provider, "_get_client", return_value=client):
+        provider.chat({}, model, messages, **kwargs)
+    return client.chat.completions.create.call_args.kwargs
+
+
+def test_ollama_is_told_the_window_and_not_to_think_and_has_no_repetition_penalty():
+    from backend.model_providers.ollama import NUM_CTX
+    from backend.academic_prompts import AcademicGenerationParams
+    payload = _chat_args("ollama", **AcademicGenerationParams.get_params("standard"))
+    assert payload["think"] is False and payload["options"]["num_ctx"] == NUM_CTX
+    assert payload["options"]["repeat_penalty"] == 1.0
+    assert _chat_args("ollama", repetition_penalty=1.1)["options"]["repeat_penalty"] == 1.1
+    assert _chat_args("ollama", response_schema={"type": "object"})["options"]["num_ctx"] == NUM_CTX
+
+
+def test_ollama_models_report_the_window_the_app_asks_for():
+    from unittest.mock import patch
+    from backend.model_providers import get_provider
+    from backend.model_providers.ollama import NUM_CTX
+    with patch("backend.model_providers.ollama.requests.get") as get:
+        get.return_value.json.return_value = {"models": [{"name": "qwen3:8b"}]}
+        assert [m.context_length for m in get_provider("ollama").list_models({})] == [NUM_CTX]
+
+
+@pytest.mark.parametrize("model, hybrid", [
+    ("qwen/qwen3-8b", True), ("qwen3:4b", True), ("Qwen3-1.7B", True), ("qwen3-30b-a3b", True),
+    ("qwen3.5-9b", False), ("qwen3.6:27b", False), ("qwen3-4b-instruct-2507", False), ("qwen2.5:7b", False), ("llama3.2", False),
+])
+def test_only_hybrid_qwen3_models_are_matched(model, hybrid):
+    from backend.model_providers.base import is_hybrid_qwen3
+    assert is_hybrid_qwen3(model) is hybrid
+
+
+def test_lm_studio_switches_thinking_off_for_hybrid_qwen3_and_sends_no_frequency_penalty():
+    from backend.academic_prompts import AcademicGenerationParams
+    args = _chat_args("lmstudio", "qwen/qwen3-8b", **AcademicGenerationParams.get_params("standard"))
+    assert args["reasoning_effort"] == "none" and args["frequency_penalty"] == 0.0
+    assert "reasoning_effort" not in _chat_args("lmstudio", "mistralai/mistral-nemo-instruct-2407")
+    assert _chat_args("lmstudio", repetition_penalty=0.2)["frequency_penalty"] == 0.2
+
+
+def test_an_empty_reply_with_reasoning_is_warned_about(caplog):
+    from backend.model_providers.base import warn_if_thinking
+    warn_if_thinking("qwen3:8b", "", "Okay, the user wants")
+    warn_if_thinking("qwen3:8b", "An answer", "Okay, the user wants")
+    warn_if_thinking("qwen3:8b", "", None)
+    assert [r.levelname for r in caplog.records] == ["WARNING"]

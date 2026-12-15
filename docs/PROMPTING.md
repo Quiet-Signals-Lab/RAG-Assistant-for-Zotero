@@ -7,7 +7,7 @@ needs configuring.
 
 ## What the model is told
 
-One system prompt of about 300 words (`backend/academic_prompts.py`), with nine numbered
+One system prompt of about 300 words (`backend/academic_prompts.py`), with eight numbered
 rules in order of importance:
 
 1. Every claim carries the number of its source, even when the author is named. Only
@@ -15,22 +15,27 @@ rules in order of importance:
    brackets.
 2. Say only what the passages say; they are excerpts, often cut mid-sentence. Quote a
    short phrase with its page when the wording matters.
-3. When the passages do not answer the question, or only part of it, say so. Do not fill
-   the gap, and do not cite earlier answers as evidence.
+3. When the passages answer the question only partly or not at all, say so. Do not fill
+   the gap.
 4. Leave out passages that do not bear on the question.
 5. When a passage reports another author's view, say so ("as [2] summarises Damasio"),
    and offer such works as leads.
 6. Where sources disagree, say so and cite each side.
 7. Keep inference brief and mark it as the model's own.
-8. A topic rather than a question asks for a short overview. "These" sources means the
-   sources already discussed.
-9. Begin with the answer, in plain prose, as short as the question allows. No headings
-   and no reference list: the app shows the sources beside the answer.
+8. Answer the latest message only, without repeating an earlier answer. Begin with the
+   answer, in plain prose, as short as the question allows, in the language of the
+   question. No headings and no reference list: the app shows the sources beside the
+   answer.
 
-Each turn's message gives the question, the passages that matched grouped under their
-source (one number per source, not per passage), a one-line key to sources cited earlier
-whose passages are not in this turn, and where the passages came from: the whole library,
-the items chosen in search, the part matching filters, or the sources discussed so far.
+Each turn's message holds the reader's older questions (only the questions, for context),
+then the question, with a "Searched the library for" line when the search was not the
+question itself. Next come the passages that matched, grouped under their source (one
+number per source, not per passage), each shown with the text just before and after it,
+and where they came from: the whole library, the items chosen in search, the part matching
+filters, or the sources discussed so far. A one-line key to sources cited earlier whose
+passages are not in this turn follows. The message closes with the question again, one
+instruction for the task it asks (an answer, an overview, a contrast, gaps, and so on),
+and the citation form.
 
 ## Citation numbers
 
@@ -39,8 +44,18 @@ session, so [2] in the first answer is the same paper as [2] in the fifth, and t
 interface links each number to that source. References are formatted by the app from
 Zotero's metadata, never written by the model.
 
-A follow-up that refers back ("which of these is the earliest?") searches the sources
-already discussed first, and the whole library only when they hold nothing on it.
+Each turn is read before it is searched (`backend/turn.py`). Rules decide whether it is a
+question, a request for an overview, an instruction to search wider, or a question about the
+sources already shown, and what it asks for. A message that names no topic of its own takes
+the conversation's topic. With a model set up, the clerk may write that search phrase
+(`READ_TURN`) and may read a plain question the rules could not place (`READ_KIND`); the
+rules decide the rest.
+
+A follow-up that points at sources already shown ("the second one", "Lipton's paper",
+"which of these") is resolved to their numbers by rules, with no model
+(`backend/refer.py`). Those sources are searched first, and the whole library only when
+they hold nothing on it. A question only about which of them came first or last is
+answered by the app from their years.
 
 ## Why the prompt is short
 
@@ -67,6 +82,5 @@ human read of the answers it prints.
 
 ## Generation settings
 
-`AcademicGenerationParams` in `backend/academic_prompts.py`: temperature 0.35, 2000 tokens,
-`top_p` 0.9, `top_k` 50, repetition penalty 1.15 (applied per provider in
-`backend/model_providers/`), and a separate preset for session titles.
+`AcademicGenerationParams` in `backend/academic_prompts.py`: temperature 0.1, 2000 tokens,
+`top_p` 0.9, `top_k` 50, no repetition penalty sent, and a separate preset for session titles.

@@ -3,9 +3,25 @@
  * plan's tier 0 facets (period, form, collection, author, journal) plus the
  * clerk's themes. Groups keep the list's order inside them.
  */
-import type { DeskItem, ScopeFilters, Theme } from "../../types/desk";
+import type { ConnectedItem, ConnectedResponse, DeskItem, ScopeFilters, SearchResponse, Theme } from "../../types/desk";
 // .ts extension: the node checks (scripts/desk.check.mjs) load this file without a bundler.
 import { itemTypeLabel, primaryCreators } from "./cite.ts";
+
+/** Why a connected paper is listed: "Cited by 3 of the results above · Cites 1 of the results above". */
+export function linkedReason(linked: ConnectedItem["linked"]): string {
+  const of = (n: number) => `${n} of the results above`;
+  return [
+    linked.cited_by > 0 && `Cited by ${of(linked.cited_by)}`,
+    linked.cites > 0 && `Cites ${of(linked.cites)}`,
+    linked.shared > 0 && `Shares a method, dataset or source with ${of(linked.shared)}`,
+  ].filter(Boolean).join(" · ");
+}
+
+/** `result` with the connected papers that answered `asked`; left as it is when it is no longer that search's result. */
+export function withConnected(result: SearchResponse | null, asked: SearchResponse, answer: ConnectedResponse): SearchResponse | null {
+  if (result !== asked) return result;
+  return { ...asked, connected: answer.connected, items: asked.items.map((it) => (answer.linked[it.item_id] ? { ...it, linked: answer.linked[it.item_id] } : it)) };
+}
 
 export type Facet = "none" | "theme" | "decade" | "type" | "collection" | "author" | "journal";
 

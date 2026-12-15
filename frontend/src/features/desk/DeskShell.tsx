@@ -91,7 +91,6 @@ const DeskShell: React.FC = () => {
   const mode = settings.interfaceMode === "chat" ? "chat" : "desk";
   const labels = mode === "chat" ? chatRoomLabels : roomLabels;
   const [stats, setStats] = useState<IndexStats | null>(null);
-
   // Only the results list reads these, and the library panel fetches its own.
   useEffect(() => {
     if (mode === "chat" || desk.room === "library") return;

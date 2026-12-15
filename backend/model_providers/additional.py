@@ -15,7 +15,6 @@ os.environ['GRPC_TRACE'] = ''
 from typing import Dict, Any, List
 from .base import (
     structured_request,
-    repetition_penalty,
     BaseProvider, Message, ChatResponse, ModelInfo,
     ProviderError, ProviderAuthenticationError, ProviderConnectionError,
     ProviderRateLimitError, ProviderContextError,
@@ -821,14 +820,14 @@ class GroqProvider(BaseProvider):
             # Map standard parameters to Groq equivalents
             mapped_params = ParameterMapper.map_params(kwargs, self.id)
             
-            # top_p=0.9 for nucleus sampling, frequency_penalty for citation diversity
+            # top_p=0.9 for nucleus sampling; no frequency_penalty, it discourages repeating "[1]" citation markers
             response = client.chat.completions.create(
                 model=model,
                 messages=openai_messages,
                 temperature=temperature,
                 max_tokens=max_tokens,
                 top_p=mapped_params.get("top_p", 0.9),
-                frequency_penalty=repetition_penalty(kwargs, mapped_params.get("frequency_penalty", 0.3)),
+                frequency_penalty=mapped_params.get("frequency_penalty", 0.0),
                 **structured_request(kwargs, mode="json_object"),
             )
             
@@ -1017,14 +1016,14 @@ class OpenRouterProvider(BaseProvider):
             # Map standard parameters to OpenRouter equivalents
             mapped_params = ParameterMapper.map_params(kwargs, self.id)
             
-            # top_p=0.9 for nucleus sampling, frequency_penalty for citation diversity
+            # top_p=0.9 for nucleus sampling; no frequency_penalty, it discourages repeating "[1]" citation markers
             response = client.chat.completions.create(
                 model=model,
                 messages=openai_messages,
                 temperature=temperature,
                 max_tokens=max_tokens,
                 top_p=mapped_params.get("top_p", 0.9),
-                frequency_penalty=repetition_penalty(kwargs, mapped_params.get("frequency_penalty", 0.3)),
+                frequency_penalty=mapped_params.get("frequency_penalty", 0.0),
                 **structured_request(kwargs, mode="json_object"),
             )
             

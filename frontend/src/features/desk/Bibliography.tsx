@@ -1,14 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import type { Citation, DeskItem, IndexStats, KnownItem, ScopeFilters } from "../../types/desk";
+import type { Citation, ConnectedItem, DeskItem, IndexStats, KnownItem, ScopeFilters } from "../../types/desk";
 import { shortCite, sortName } from "./cite";
 import { useDesk, type Sort } from "./DeskContext";
 import { bibtex, pathfinder, ris } from "./exports";
 import { formatReferences } from "./csl";
 import { BUNDLED_STYLES, LOCALE_EN_US } from "./styles";
 import { apiFetch, request } from "../../api/client";
-import { FACETS, groupBy, refinements, type Facet, type Refinement } from "./facets";
-import { BandMark, Highlighted, itemTypeLabel, openPdf, pageSpan, Reference, showInZotero } from "./parts";
+import { FACETS, groupBy, linkedReason, refinements, type Facet, type Refinement } from "./facets";
+import { BandMark, fileStem, Highlighted, itemTypeLabel, openPdf, pageSpan, Reference, saveFile, showInZotero } from "./parts";
 
 function sortItems(items: DeskItem[], sort: Sort): DeskItem[] {
   if (sort === "relevance") return items;
@@ -39,20 +39,6 @@ async function copyText(text: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-/** Save text as a file; Electron asks where. */
-function saveFile(name: string, text: string, type: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = name;
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-function fileStem(query: string): string {
-  return query.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 48) || "references";
 }
 
 /** Catalogue-card author line: "Woodcock, Jamie, and Mark Graham." */
@@ -88,7 +74,7 @@ const KnownItemCard: React.FC<{ known: KnownItem; others: KnownItem[] }> = ({ kn
       </div>
       <div className="catalogue-card__actions">
         {known.indexed && (
-          <button type="button" className="btn btn--primary" onClick={() => desk.searchWithin({ itemId: known.item_id, label })}>
+          <button type="button" className="btn btn--primary" onClick={() => desk.searchWithin({ itemIds: [known.item_id], label })}>
             Search inside this
           </button>
         )}
@@ -153,10 +139,10 @@ const NotReady: React.FC<{ stats: IndexStats }> = ({ stats }) => {
   );
 };
 
-type RowProps = { item: DeskItem; selected: boolean; pinned: boolean; onPick: () => void };
+type RowProps = { item: DeskItem; selected: boolean; pinned: boolean; onPick: () => void; reason?: string };
 
 const Row = React.forwardRef<HTMLButtonElement, RowProps>(
-  ({ item, selected, pinned, onPick }, ref) => {
+  ({ item, selected, pinned, onPick, reason }, ref) => {
     const meta = [
       itemTypeLabel(item.citation?.item_type || item.item_type),
       `${item.passages.length} passage${item.passages.length === 1 ? "" : "s"}`,
@@ -169,7 +155,7 @@ const Row = React.forwardRef<HTMLButtonElement, RowProps>(
         <button type="button" ref={ref} className="row__select" aria-pressed={selected} onClick={onPick} data-item={item.item_id}>
           <span className="row__rank" aria-hidden="true">
             {selected && <span className="row__marker">▸</span>}
-            {item.rank}
+            {item.rank || null /* a connected paper was not ranked: its rank is 0 */}
           </span>
           <span className="row__body">
             <span className="row__ref"><Reference item={item} /></span>
@@ -177,6 +163,7 @@ const Row = React.forwardRef<HTMLButtonElement, RowProps>(
               {meta.join(" · ")}
               {pinned && <span className="row__pinned"> · ● pinned</span>}
             </span>
+            {reason && <span className="row__meta">{reason}</span>}
             {item.extract.text && (
               <span className="row__extract">
                 “<Highlighted text={item.extract.text} spans={item.extract.highlights} />”
@@ -217,6 +204,7 @@ const Bibliography: React.FC<{ stats: IndexStats | null }> = ({ stats }) => {
   const groups = useMemo(() => groupBy(ranked, facet, desk.clerk.themes), [ranked, facet, desk.clerk.themes]);
   const listed = groups ? groups.flatMap((g) => g.items) : ranked;
   const seeAlso = sorted.filter((it) => it.band === "see_also");
+  const connected = result?.connected ?? [];
   const known = result?.known_items.filter((k) => k.citation) ?? [];
   // A name-and-year query has no topic, so weak passages are expected: the card answers it.
   const nothingStrong = !!result && result.items.length > 0 && listed.length === 0 && known.length === 0;
@@ -238,8 +226,10 @@ const Bibliography: React.FC<{ stats: IndexStats | null }> = ({ stats }) => {
   useEffect(() => setShowSeeAlso(false), [result]);
 
   function move(delta: number) {
-    const index = visible.findIndex((it) => it.item_id === desk.selectedId);
-    const next = visible[Math.min(visible.length - 1, Math.max(0, index + delta))];
+    // Connected rows are reachable by keyboard but stay out of the list handed to exports.
+    const reachable = [...visible, ...connected];
+    const index = reachable.findIndex((it) => it.item_id === desk.selectedId);
+    const next = reachable[Math.min(reachable.length - 1, Math.max(0, index + delta))];
     if (!next) return;
     desk.select(next.item_id);
     rowRefs.current.get(next.item_id)?.focus();
@@ -287,7 +277,7 @@ const Bibliography: React.FC<{ stats: IndexStats | null }> = ({ stats }) => {
     window.setTimeout(() => setCopied(null), 2500);
   }
 
-  const renderRow = (item: DeskItem) => (
+  const renderRow = (item: DeskItem | ConnectedItem) => (
     <Row
       key={item.item_id}
       ref={(el) => {
@@ -297,6 +287,7 @@ const Bibliography: React.FC<{ stats: IndexStats | null }> = ({ stats }) => {
       item={item}
       selected={item.item_id === desk.selectedId}
       pinned={pinnedItems.has(item.item_id)}
+      reason={item.linked ? linkedReason(item.linked) : undefined}
       onPick={() => {
         desk.select(item.item_id);
         desk.setPane("verify");
@@ -360,6 +351,7 @@ const Bibliography: React.FC<{ stats: IndexStats | null }> = ({ stats }) => {
       <div className="bibliography__status" role="status" aria-live="polite">
         {status === "loading" && <span className="loading-rule">Searching…</span>}
         {copied}
+        {connected.length > 0 && <span className="sr-only">{connected.length} connected papers added below the list</span>}
       </div>
 
       {status === "error" && (
@@ -457,6 +449,17 @@ const Bibliography: React.FC<{ stats: IndexStats | null }> = ({ stats }) => {
                     </ol>
                   )}
                 </>
+              )}
+              {desk.connecting && connected.length === 0 && <p className="panel-head__hint">Looking for connected papers…</p>}
+              {connected.length > 0 && (
+                <section className="rows__group" aria-label="Connected to these results">
+                  <h3 className="rows__group-head">
+                    <span>Connected to these results</span>
+                    <span className="rows__group-count">{connected.length}</span>
+                  </h3>
+                  <p className="panel-head__hint">Linked to the results above, but did not match your words.</p>
+                  <ol className="rows">{connected.map(renderRow)}</ol>
+                </section>
               )}
             </>
           )}

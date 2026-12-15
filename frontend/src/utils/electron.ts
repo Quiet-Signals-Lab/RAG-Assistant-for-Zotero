@@ -6,6 +6,8 @@
  */
 
 // Type definitions for Electron API exposed via preload
+import type { GraphAction } from '../features/graph/actions';
+
 export interface UpdateInfo {
   version: string;
   releaseNotes?: string;
@@ -31,6 +33,11 @@ export interface ElectronAPI {
 
   // External links
   openExternal: (url: string) => Promise<void>;
+
+  // The map window
+  openGraphWindow: (itemIds: string[]) => Promise<void>;
+  sendGraphAction: (action: GraphAction) => void;
+  onGraphAction: (callback: (action: unknown) => void) => () => void;
 
   // Auto-updater events; each returns a function that unsubscribes
   onUpdateChecking: (callback: () => void) => () => void;

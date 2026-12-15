@@ -18,6 +18,7 @@ The design follows docs/DESK_CLERK.md, which records the research behind it:
 """
 
 import concurrent.futures
+import contextlib
 import hashlib
 import json
 import logging
@@ -32,6 +33,7 @@ from typing import Any, Callable, Dict, Optional, Union
 import jsonschema
 
 from backend.model_providers import Message
+from backend.model_providers.base import is_hybrid_qwen3
 
 logger = logging.getLogger(__name__)
 
@@ -143,9 +145,13 @@ def _repair(value: Any, schema: Dict[str, Any]) -> Any:
     return value
 
 
-def _key(job: Job, model: str, data: Dict[str, Any]) -> str:
+def cache_key(job_name: str, model: str, data: Dict[str, Any]) -> str:
     blob = json.dumps(data, sort_keys=True, ensure_ascii=False, default=str)
-    return f"{job.name}:{model}:{hashlib.sha1(blob.encode()).hexdigest()}"
+    return f"{job_name}:{model}:{hashlib.sha1(blob.encode()).hexdigest()}"
+
+
+def _key(job: Job, model: str, data: Dict[str, Any]) -> str:
+    return cache_key(job.name, model, data)
 
 
 class Clerk:
@@ -233,10 +239,9 @@ class Clerk:
     def _system_prompt(self) -> str:
         # Hybrid Qwen3 models think before answering unless told not to, and spend a
         # job's whole token budget doing it (Qwen3 1.7B: 10 of 10 notes empty). Ollama
-        # gets think: false; servers with an OpenAI API only have the prompt switch.
-        # The 2507 Instruct models do not think and need no switch.
-        model = self.model().lower()
-        if "qwen3" in model and not re.search(r"instruct|2507", model):
+        # gets think: false and LM Studio reasoning_effort: none from the provider; the
+        # prompt switch covers other servers with an OpenAI API, and older LM Studio.
+        if is_hybrid_qwen3(self.model()):
             return PREAMBLE + " /no_think"
         return PREAMBLE
 
@@ -289,6 +294,51 @@ class Clerk:
             self._cache.move_to_end(key)
             while len(self._cache) > self._cache_size:
                 self._cache.popitem(last=False)
+
+
+# Search, annotate and chat hold this; the Connections builder waits for it before each model call, so a local server is free when the reader asks.
+class ModelGate:
+    def __init__(self, quiet: float = 3.0, clock: Callable[[], float] = time.monotonic):
+        self._quiet = quiet
+        self._clock = clock
+        self._cond = threading.Condition()
+        self._active = 0
+        self._ended: Optional[float] = None
+
+    @contextlib.contextmanager
+    def foreground(self):
+        """Mark a request as running. Never waits: a foreground request must not queue behind the builder."""
+        with self._cond:
+            self._active += 1
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._active -= 1
+                self._ended = self._clock()
+                self._cond.notify_all()
+
+    def busy(self) -> bool:
+        with self._cond:
+            return self._busy()
+
+    def _busy(self) -> bool:
+        if self._active > 0:
+            return True
+        return self._ended is not None and self._clock() - self._ended < self._quiet
+
+    def wait_quiet(self, stop: Callable[[], bool], poll: float = 0.2) -> bool:
+        """True once no request is running and none ended in the last `quiet` seconds; False as soon as stop() is true."""
+        while True:
+            if stop():  # outside the lock: a slow stop() must not hold up foreground() on the event loop
+                return False
+            with self._cond:
+                if not self._busy():
+                    return True
+                self._cond.wait(poll)
+
+
+FOREGROUND = ModelGate()
 
 
 # ---------------------------------------------------------------------- #

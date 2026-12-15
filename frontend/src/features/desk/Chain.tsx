@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { chain } from "../../api/search";
-import type { ChainEntry, ChainResponse, DeskItem } from "../../types/desk";
-import { showInZotero } from "./parts";
+import { ZoteroLink } from "../../components/ui/ZoteroLink";
+import type { ChainEntry, ChainResponse } from "../../types/desk";
 
 const SHOWN = 20;
 
@@ -22,10 +22,10 @@ const Entries: React.FC<{ entries: ChainEntry[]; label: string; filtering: boole
   if (!entries.length) return <p className="chain__empty">{label}: {filtering ? "none match the filter" : "none listed"}.</p>;
   return (
     <section className="chain__list" aria-label={label}>
-      <h3 className="desk-label desk-label--split">
+      <h4 className="desk-label desk-label--split">
         <span>{label} · {entries.length}</span>
         {owned > 0 && <span className="desk-label__aside">● {owned} in your library</span>}
-      </h3>
+      </h4>
       <ol>
         {(all ? entries : entries.slice(0, SHOWN)).map((e, i) => (
           <li key={`${e.title}-${i}`} className={e.owned_item_id ? "chain__entry chain__entry--owned" : "chain__entry"}>
@@ -33,9 +33,7 @@ const Entries: React.FC<{ entries: ChainEntry[]; label: string; filtering: boole
             <span className="chain__text">
               {byline(e) && <span className="chain__byline">{byline(e)}. </span>}
               {e.owned_item_id && e.citation ? (
-                <button type="button" className="link-button" onClick={() => showInZotero(e.citation)} title="In your library: show it in Zotero">
-                  {e.title}
-                </button>
+                <ZoteroLink itemKey={e.citation.item_key} groupId={e.citation.group_id}>{e.title}</ZoteroLink>
               ) : e.url ? (
                 <a href={e.url} target="_blank" rel="noreferrer">{e.title}</a>
               ) : (
@@ -60,7 +58,7 @@ const Entries: React.FC<{ entries: ChainEntry[]; label: string; filtering: boole
  * works that cite it, from Semantic Scholar, with the reader's own copies marked.
  * Nothing is sent until the reader asks.
  */
-const Chain: React.FC<{ item: DeskItem }> = ({ item }) => {
+const Chain: React.FC<{ itemId: string }> = ({ itemId }) => {
   const [state, setState] = useState<{ status: "idle" | "loading" | "done" | "error"; data?: ChainResponse; error?: string }>({ status: "idle" });
   const [filter, setFilter] = useState("");
   const [ownedOnly, setOwnedOnly] = useState(false);
@@ -72,14 +70,14 @@ const Chain: React.FC<{ item: DeskItem }> = ({ item }) => {
     const controller = new AbortController();
     inflight.current = controller;
     setState({ status: "loading" });
-    chain(item.item_id, controller.signal)
+    chain(itemId, controller.signal)
       .then((data) => !controller.signal.aborted && setState({ status: "done", data }))
       .catch((e) => !controller.signal.aborted && setState({ status: "error", error: e instanceof Error ? e.message : "The lookup failed." }));
   }
 
   return (
-    <section className="chain" aria-labelledby={`chain-${item.item_id}`}>
-      <h2 id={`chain-${item.item_id}`} className="panel-head__title panel-head--rule">References and citations</h2>
+    <details className="chain">
+      <summary>Look up online</summary>
       {state.status === "idle" && (
         <>
           <p className="chain__hint">Looks this item up on Semantic Scholar, which needs its DOI or title. Works already in your library are marked.</p>
@@ -122,7 +120,7 @@ const Chain: React.FC<{ item: DeskItem }> = ({ item }) => {
           )}
         </>;
       })()}
-    </section>
+    </details>
   );
 };
 

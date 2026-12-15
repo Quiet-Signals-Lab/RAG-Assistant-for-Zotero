@@ -204,7 +204,7 @@ const QueryDesk: React.FC = () => {
             const end = e.currentTarget.selectionStart === desk.query.length;
             if (e.key === "ArrowDown" && end) document.querySelector<HTMLElement>(".row__select")?.focus();
           }}
-          placeholder={desk.within ? "What to look for inside it" : "A topic, a title, or an author and year"}
+          placeholder={desk.within ? (desk.within.itemIds.length > 1 ? "What to look for in these papers" : "What to look for inside it") : "A topic, a title, or an author and year"}
           autoComplete="off"
           spellCheck={false}
         />

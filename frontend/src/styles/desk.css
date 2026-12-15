@@ -1069,7 +1069,7 @@ mark {
 
 .chain__mark {
   color: var(--stamp);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.9;
 }
 
@@ -1308,6 +1308,8 @@ mark {
   text-decoration: none;
 }
 
+.rows + .rows__group,
+.see-also + .rows__group,
 .rows__group + .rows__group {
   margin-top: 14px;
 }

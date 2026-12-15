@@ -1,9 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { BACKEND_BACK, request } from "../../api/client";
-import { annotate, search } from "../../api/search";
+import { annotate, search, searchConnected } from "../../api/search";
 import { useProfile } from "../../contexts/ProfileContext";
 import type { DeskItem, Passage, ScopeFilters, SearchResponse, Suggestion, Theme } from "../../types/desk";
+import { withinIds, type ContextSeed } from "../graph/logic";
 import { shortCite } from "./cite";
+import { withConnected } from "./facets";
 
 export type Sort = "relevance" | "year" | "author";
 export type Room = "desk" | "library" | "clerk" | "about";
@@ -46,9 +48,9 @@ type Status = "idle" | "loading" | "error";
 /** Which pane is in front on narrow windows: Ask, Browse or Verify. */
 export type Pane = "ask" | "browse" | "verify";
 
-/** Searching inside one item, from a known-item card. */
+/** Searching inside some items, from a known-item card or a paper's connected papers. */
 export interface Within {
-  itemId: string;
+  itemIds: string[];
   label: string;
 }
 
@@ -66,10 +68,17 @@ interface DeskState {
   putAside: (itemIds: string[] | null) => void;
   /** Pearl growing: search on an item's title, with the item itself set aside. */
   moreLike: (item: DeskItem) => void;
+  /** Search inside one paper on its title, so it comes up selected; asked for by the map window. */
+  showItem: (itemId: string, label: string, title: string) => void;
   pane: Pane;
   setPane: (pane: Pane) => void;
+  /** The papers shown side by side in Compare, in place of the list; null shows the list. */
+  compare: { itemIds: string[]; title: string } | null;
+  setCompare: (compare: { itemIds: string[]; title: string } | null) => void;
   useExtracted: boolean;
   result: SearchResponse | null;
+  /** The connected papers of `result` are still being looked for. */
+  connecting: boolean;
   clerk: ClerkWork;
   status: Status;
   error: string | null;
@@ -87,6 +96,8 @@ interface DeskState {
   /** Add items with their strongest passage; an item already there is left as it is. */
   addToContext: (items: DeskItem[]) => void;
   addPinsToContext: () => void;
+  /** Add papers not already in the context, attached; `from` is kept as the entry's query. */
+  addPapersToContext: (entries: ContextSeed[], from: string) => void;
   inContext: (itemId: string) => boolean;
   setAttached: (id: string, attached: boolean) => void;
   removeFromContext: (id: string) => void;
@@ -277,8 +288,10 @@ export const DeskProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
   const [within, setWithin] = useState<Within | null>(null);
   const [setAside, setSetAside] = useState<string[]>([]);
   const [pane, setPane] = useState<Pane>("ask");
+  const [compare, setCompare] = useState<{ itemIds: string[]; title: string } | null>(null);
   const [useExtracted, setUseExtracted] = useState(true);
   const [result, setResult] = useState<SearchResponse | null>(null);
+  const [connecting, setConnecting] = useState(false);
   const [status, setStatus] = useState<Status>("idle");
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -300,6 +313,33 @@ export const DeskProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
   const [clerk, setClerk] = useState<ClerkWork>(NO_CLERK_WORK);
   const inflight = useRef<AbortController | null>(null);
   const annotating = useRef<AbortController | null>(null);
+  const connectingRef = useRef<AbortController | null>(null);
+  useEffect(() => () => connectingRef.current?.abort(), []);
+
+  /** The results are shown without the papers connected to them; this fetches those and adds them to `res` when they arrive. */
+  const startConnected = useCallback((res: SearchResponse, nextScope: ScopeFilters, aside: string[]) => {
+    if (!res.items.length) return;
+    const controller = new AbortController();
+    connectingRef.current = controller;
+    setConnecting(true);
+    searchConnected(
+      {
+        manual_filters: nextScope,
+        exclude_item_ids: aside.length ? aside : undefined,
+        topic: res.scope.topic || res.query,
+        extracted: res.scope.extracted,
+        items: res.items.map((it) => ({ item_id: it.item_id, band: it.band })),
+      },
+      controller.signal,
+    )
+      .then((answer) => {
+        if (!controller.signal.aborted) setResult((prev) => withConnected(prev, res, answer));
+      })
+      .catch(() => undefined) // the list stands without them
+      .finally(() => {
+        if (!controller.signal.aborted) setConnecting(false);
+      });
+  }, []);
 
   /** Ask the clerk for notes, next searches and themes; each lands as it is ready. */
   const startClerk = useCallback((res: SearchResponse) => {
@@ -335,6 +375,9 @@ export const DeskProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
       if (!q) return;
       inflight.current?.abort();
       annotating.current?.abort();
+      connectingRef.current?.abort();
+      setConnecting(false);
+      setCompare(null);
       setClerk(NO_CLERK_WORK);
       const controller = new AbortController();
       inflight.current = controller;
@@ -346,8 +389,9 @@ export const DeskProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
             query: q,
             manual_filters: nextScope,
             use_metadata_filters: extracted,
-            item_ids: inside ? [inside.itemId] : undefined,
+            item_ids: withinIds(inside),
             exclude_item_ids: aside.length ? aside : undefined,
+            connected: false,
           },
           controller.signal,
         );
@@ -355,6 +399,7 @@ export const DeskProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
         setResult(res);
         setStatus("idle");
         startClerk(res);
+        startConnected(res, nextScope, aside);
         setPane("browse");
         setSelectedId((prev) =>
           prev && res.items.some((it) => it.item_id === prev)
@@ -374,7 +419,7 @@ export const DeskProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
         setError(e instanceof Error ? e.message : "The search failed.");
       }
     },
-    [setLog, startClerk],
+    [setLog, startClerk, startConnected],
   );
 
   const submit = useCallback(
@@ -462,6 +507,7 @@ export const DeskProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
    */
   const searchWithin = useCallback(
     (next: Within | null) => {
+      if (next && !next.itemIds.length) next = null; // an empty set would search the whole library while claiming a limit
       setWithin(next);
       setRoom("desk");
       if (next) {
@@ -495,6 +541,19 @@ export const DeskProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
       void run(title, scope, false, null, [item.item_id]);
     },
     [scope, run],
+  );
+
+  const showItem = useCallback(
+    (itemId: string, label: string, title: string) => {
+      setQuery(title);
+      setWithin({ itemIds: [itemId], label });
+      setScopeState({});
+      setSetAside([]);
+      setUseExtracted(false);
+      setRoom("desk");
+      void run(title, {}, false, { itemIds: [itemId], label }, []);
+    },
+    [run],
   );
 
   const pinIds = useMemo(() => new Set(pins.map((p) => p.id)), [pins]);
@@ -541,6 +600,17 @@ export const DeskProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
       }),
     [setContext, pins],
   );
+  const addPapersToContext = useCallback(
+    (entries: ContextSeed[], from: string) =>
+      setContext((prev) => {
+        const have = new Set(prev.map((c) => c.itemId));
+        const added = entries
+          .filter((e) => !have.has(e.itemId) && have.add(e.itemId))
+          .map((e) => ({ ...e, id: e.itemId, query: from, at: Date.now(), attached: true }));
+        return added.length ? [...prev, ...added] : prev;
+      }),
+    [setContext],
+  );
   const contextIds = useMemo(() => new Set(context.map((c) => c.itemId)), [context]);
   const inContext = useCallback((itemId: string) => contextIds.has(itemId), [contextIds]);
   const setAttached = useCallback(
@@ -551,14 +621,14 @@ export const DeskProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
   const clearContext = useCallback(() => setContext(() => []), [setContext]);
 
   const selected = useMemo(
-    () => result?.items.find((it) => it.item_id === selectedId) ?? null,
+    () => [...(result?.items ?? []), ...(result?.connected ?? [])].find((it) => it.item_id === selectedId) ?? null,
     [result, selectedId],
   );
 
   const value: DeskState = {
-    room, setRoom, query, setQuery, scope, within, searchWithin, setAside, putAside, moreLike, pane, setPane, useExtracted, result, clerk, status, error, fileStatus,
+    room, setRoom, query, setQuery, scope, within, searchWithin, setAside, putAside, moreLike, showItem, pane, setPane, compare, setCompare, useExtracted, result, connecting, clerk, status, error, fileStatus,
     selectedId, select: setSelectedId, selected, sort, setSort, pins, log,
-    context, addToContext, addPinsToContext, inContext, setAttached, removeFromContext, clearContext,
+    context, addToContext, addPinsToContext, addPapersToContext, inContext, setAttached, removeFromContext, clearContext,
     submit, setScope, dropExtracted, restore, forget, togglePin, isPinned, clearPins,
   };
   return <DeskContext.Provider value={value}>{children}</DeskContext.Provider>;

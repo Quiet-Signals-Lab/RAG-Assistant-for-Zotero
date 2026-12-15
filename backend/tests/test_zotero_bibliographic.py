@@ -23,6 +23,8 @@ CREATE TABLE tags (tagID INTEGER PRIMARY KEY, name TEXT);
 CREATE TABLE itemTags (itemID INT, tagID INT, type INT);
 CREATE TABLE collections (collectionID INTEGER PRIMARY KEY, collectionName TEXT);
 CREATE TABLE collectionItems (collectionID INT, itemID INT, orderIndex INT);
+CREATE TABLE relationPredicates (predicateID INTEGER PRIMARY KEY, predicate TEXT);
+CREATE TABLE itemRelations (itemID INT, predicateID INT, object TEXT);
 """
 
 
@@ -154,8 +156,7 @@ def test_creator_year_search_is_a_case_insensitive_prefix(zlib):
 @pytest.fixture
 def bot(zlib):
     from backend.interface import ZoteroChatbot
-    with patch("backend.interface.ChromaClient"), patch("backend.interface.ConversationStore"), \
-            patch("backend.interface.QueryCondenser"):
+    with patch("backend.interface.ChromaClient"), patch("backend.interface.GraphStore"), patch("backend.interface.ConversationStore"):
         bot = ZoteroChatbot(db_path=zlib.db_path, chroma_path="/nowhere")
     bot.zlib = zlib
     bot.chroma.item_exists.side_effect = lambda item_id: item_id == "1"
@@ -224,3 +225,48 @@ def test_the_data_folder_is_as_good_as_the_database_file(tmp_path):
     (tmp_path / "zotero.sqlite").touch()
     assert ZoteroLibrary(str(tmp_path)).db_path == str(tmp_path / "zotero.sqlite")
 
+
+
+def test_items_with_pdfs_report_their_group_and_none_for_my_library(zlib):
+    conn = sqlite3.connect(zlib.db_path)
+    conn.execute("INSERT INTO items VALUES (10, (SELECT itemTypeID FROM itemTypes WHERE typeName = 'attachment'), 2, 'ATTACH10')")
+    conn.execute("INSERT INTO itemAttachments VALUES (10, 6, 'application/pdf', 'storage:group.pdf')")
+    conn.commit()
+    items = {it["item_id"]: it for it in zlib.search_parent_items_with_pdfs()}
+    assert items["6"]["group_id"] == 555 and items["1"]["group_id"] is None
+
+
+def test_related_items_are_read_both_ways_and_other_relations_ignored(tmp_path):
+    path = tmp_path / "related.sqlite"
+    lib = Library(path)
+    lib.add(1, "book", "AAAA1111", {"title": "One"})
+    lib.add(2, "book", "BBBB2222", {"title": "Two"})
+    lib.add(3, "book", "CCCC3333", {"title": "Three"})
+    lib.conn.execute("INSERT INTO relationPredicates VALUES (1, 'dc:relation'), (2, 'dc:replaces')")
+    lib.conn.execute("INSERT INTO itemRelations VALUES (1, 1, 'http://zotero.org/users/123/items/BBBB2222')")
+    lib.conn.execute("INSERT INTO itemRelations VALUES (3, 2, 'http://zotero.org/users/123/items/AAAA1111')")
+    lib.conn.commit()
+    assert ZoteroLibrary(str(path)).get_related_items() == {"1": ["2"], "2": ["1"]}
+
+
+def test_a_related_key_is_looked_up_in_the_library_its_uri_names(tmp_path):
+    path = tmp_path / "related.sqlite"
+    lib = Library(path)
+    lib.add(1, "book", "AAAA1111", {"title": "Mine"})
+    lib.add(2, "book", "SAMEKEY1", {"title": "Mine too"})
+    lib.add(3, "book", "SAMEKEY1", {"title": "Group copy"}, library=2)
+    lib.add(4, "book", "DELETED1", {"title": "Gone"})
+    lib.conn.execute("INSERT INTO deletedItems VALUES (4)")
+    lib.conn.execute("INSERT INTO relationPredicates VALUES (1, 'dc:relation')")
+    lib.conn.execute("INSERT INTO itemRelations VALUES (1, 1, 'http://zotero.org/users/123/items/SAMEKEY1')")
+    lib.conn.execute("INSERT INTO itemRelations VALUES (2, 1, 'http://zotero.org/groups/555/items/SAMEKEY1')")
+    lib.conn.execute("INSERT INTO itemRelations VALUES (1, 1, 'http://zotero.org/users/123/items/DELETED1')")
+    lib.conn.commit()
+    assert ZoteroLibrary(str(path)).get_related_items() == {"1": ["2"], "2": ["1", "3"], "3": ["2"]}
+
+
+def test_related_items_are_empty_without_the_relation_tables(tmp_path):
+    path = tmp_path / "old.sqlite"
+    lib = Library(path)
+    lib.conn.executescript("DROP TABLE itemRelations; DROP TABLE relationPredicates;")
+    assert ZoteroLibrary(str(path)).get_related_items() == {}

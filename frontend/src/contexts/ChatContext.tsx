@@ -88,7 +88,8 @@ export const ChatProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
         response.generated_title ?? undefined,
         userMessage.id,
         assistantMessage.id,
-        response.reasoning
+        response.reasoning,
+        response.from_app
       );
     } else {
       const createdAt = new Date().toISOString();
@@ -101,6 +102,7 @@ export const ChatProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
         sources,
         timestamp: Date.now(),
         reasoning: response.reasoning,
+        fromApp: response.from_app,
       };
       sessions.appendMessage(sessionId, answer);
     }

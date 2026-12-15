@@ -17,6 +17,9 @@ export function sourcesFromResponse({ citations, snippets }: Pick<ChatResponse, 
     retrievalTimestamp,
     localPdfPath: citation.pdf_path || undefined,
     authors: citation.authors,
+    itemId: citation.item_id || undefined,
+    itemKey: citation.item_key || undefined,
+    groupId: citation.group_id ?? undefined,
     snippets: snippets
       .filter((s) => s.citation_id === citation.id)
       .map((s, i) => ({
@@ -27,4 +30,19 @@ export function sourcesFromResponse({ citations, snippets }: Pick<ChatResponse, 
         pageNumber: s.page ?? undefined,
       })),
   }));
+}
+
+/** Who wrote an answer, as its label says: messages saved before the mark existed were the model's. */
+export const answerNote = (m: { fromApp?: boolean }) => (m.fromApp ? "from the app, not the model" : "written by the model");
+
+export type MarkPart = string | { mark: string; source?: Source };
+
+/** Splits an answer on its [N] marks, pairing each with the source of that number. */
+export function splitCitationMarks(text: string, sources?: Source[]): MarkPart[] {
+  return text
+    .split(/(\[\d+\])/)
+    .filter(Boolean)
+    .map((part) =>
+      /^\[\d+\]$/.test(part) ? { mark: part, source: sources?.find((s) => `[${s.documentId}]` === part) } : part
+    );
 }

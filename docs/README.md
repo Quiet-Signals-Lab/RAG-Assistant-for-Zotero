@@ -12,7 +12,7 @@ Documentation for RAG Assistant for Zotero.
 ## For Developers
 
 - [DESKTOP_APP.md](DESKTOP_APP.md) — Electron app architecture
-- [RAG_QUICK_REFERENCE.md](RAG_QUICK_REFERENCE.md) — chat pipeline (condense → retrieve → generate)
+- [RAG_QUICK_REFERENCE.md](RAG_QUICK_REFERENCE.md) — chat pipeline (read the turn → retrieve → generate)
 - [BUILD_CHECKLIST.md](BUILD_CHECKLIST.md) — build steps + Python bundling
 - [WINDOWS_BUILD_GUIDE.md](WINDOWS_BUILD_GUIDE.md) — Windows builds (with quick reference)
 - [LINUX_PACKAGING.md](LINUX_PACKAGING.md) — Linux packaging + troubleshooting

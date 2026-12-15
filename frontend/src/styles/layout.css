@@ -10,10 +10,16 @@
   gap: 6px;
 }
 
+/* Opaque, with a hairline at its foot: scrolled text ends at that edge, not against the title (2026-12-14: a half-cut
+   line sat right under it). The padding is moved, not added, so the strip keeps its 36px. */
 .chat-view__head {
+  position: relative;
+  z-index: 1;
   display: flex;
   justify-content: center;
-  padding: 10px 24px 0;
+  padding: 6px 24px 4px;
+  background: var(--page);
+  box-shadow: 0 1px 0 var(--rule);
 }
 
 .chat-title {

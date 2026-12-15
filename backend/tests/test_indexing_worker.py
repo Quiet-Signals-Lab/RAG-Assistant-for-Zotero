@@ -11,8 +11,8 @@ from backend.interface import ZoteroChatbot
 from backend.zoteroitem import ZoteroItem
 
 
-def _item(item_id, pdf_path="/pdfs/x.pdf"):
-    return ZoteroItem(filepath=pdf_path, metadata={
+def _item(item_id, pdf_path="/pdfs/x.pdf", **extra):
+    return ZoteroItem(filepath=pdf_path, metadata={**extra,
         "item_id": str(item_id), "title": f"T{item_id}", "authors": "A", "tags": "", "collections": "",
         "date": "2020", "item_type": "journalArticle", "pdf_path": pdf_path,
     })
@@ -23,6 +23,8 @@ def bot():
     b = ZoteroChatbot.__new__(ZoteroChatbot)
     b.zlib = Mock()
     b.chroma = Mock()
+    b.graph_store = Mock()
+    b.graph_builder = Mock()
     b.chroma.get_indexed_item_ids.return_value = set()
     b.embedding_model_id = "test"
     b.is_indexing = False
@@ -154,3 +156,43 @@ def test_a_full_reindex_keeps_an_item_whose_pdf_cannot_be_read_today(bot):
          exists=lambda p: p == "/b.pdf")
     bot.chroma.delete_item.assert_called_once_with("2")
 
+
+
+def test_chunks_carry_the_items_group_id_and_zero_for_my_library(bot):
+    bot.zlib.search_parent_items_with_pdfs.return_value = [
+        _item(1, "/a.pdf", group_id=555), _item(2, "/b.pdf", group_id=None), _item(3, "/c.pdf")]
+    page = [{"page_num": 1, "text": "Hello world. This is a test."}]
+    _run(bot, incremental=False, pages_by_path={"/a.pdf": page, "/b.pdf": page, "/c.pdf": page})
+    groups = {m["item_id"]: m["group_id"] for c in bot.chroma.add_chunks.call_args_list for m in c.kwargs["metadatas"]}
+    assert groups == {"1": 555, "2": 0, "3": 0}
+
+
+def test_reference_list_text_is_kept_for_connections(bot):
+    bot.zlib.search_parent_items_with_pdfs.return_value = [_item(1, "/a.pdf")]
+    with patch("backend.interface.reference_text", return_value="REFS"):
+        _run(bot, incremental=False, pages_by_path={"/a.pdf": [{"page_num": 1, "text": "Hello world. This is a test."}]})
+    bot.graph_store.set_reference_text.assert_called_once_with("1", "REFS")
+
+
+def test_failing_reference_text_write_does_not_skip_the_item(bot):
+    bot.zlib.search_parent_items_with_pdfs.return_value = [_item(1, "/a.pdf")]
+    bot.graph_store.set_reference_text.side_effect = RuntimeError("disk full")
+    _run(bot, incremental=False, pages_by_path={"/a.pdf": [{"page_num": 1, "text": "Hello world. This is a test."}]})
+    assert bot.index_progress["skip_reasons"] == []
+
+
+def test_graph_are_built_after_indexing_adds_papers(bot):
+    bot.zlib.search_parent_items_with_pdfs.return_value = [_item(1, "/a.pdf")]
+    _run(bot, incremental=False, pages_by_path={"/a.pdf": [{"page_num": 1, "text": "Hello world. This is a test."}]})
+    bot.graph_builder.start.assert_called_once_with()
+
+
+def test_the_graph_builder_is_paused_and_waited_for_before_anything_is_indexed(bot):
+    order = []
+    bot.graph_builder.hold.side_effect = lambda: order.append("pause")  # hold keeps the started model steps
+    bot.graph_builder.wait.side_effect = lambda: order.append("wait")
+    bot.chroma.add_chunks.side_effect = lambda **kw: order.append("add_chunks")
+    bot.graph_builder.start.side_effect = lambda: order.append("start")
+    bot.zlib.search_parent_items_with_pdfs.return_value = [_item(1, "/a.pdf")]
+    _run(bot, incremental=False, pages_by_path={"/a.pdf": [{"page_num": 1, "text": "Hello world. This is a test."}]})
+    assert order == ["pause", "wait", "add_chunks", "start"]

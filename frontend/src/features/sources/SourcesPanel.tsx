@@ -2,6 +2,8 @@ import React, { useEffect, useState } from "react";
 import { useSessions } from "../../contexts/SessionsContext";
 import { useResponseSelection } from "../../contexts/ResponseSelectionContext";
 import { openLocalPdf } from "../../utils/zotero";
+import { ZoteroLink } from "../../components/ui/ZoteroLink";
+import ConnectedPapers from "../graph/ConnectedPapers";
 import type { Source } from "../../types/session";
 
 /**
@@ -14,11 +16,13 @@ const SourcesPanel: React.FC = () => {
   const session = currentSessionId ? getSession(currentSessionId) : null;
   const [sources, setSources] = useState<Source[]>([]);
   const [failure, setFailure] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
 
   useEffect(() => {
     const message = session && selectedResponseId ? session.messages.find((m) => m.id === selectedResponseId) : null;
     setSources(message?.role === "assistant" && message.sources ? message.sources : []);
     setFailure(null);
+    setOpenId(null);
   }, [session, selectedResponseId]);
 
   const state = !session
@@ -53,11 +57,13 @@ const SourcesPanel: React.FC = () => {
         <ol className="cited">
           {sources.map((source) => {
             const query = encodeURIComponent(source.title);
+            const isOpen = openId === source.documentId;
+            const connectedId = `connected-${source.documentId}`;
             return (
               <li key={source.documentId} className="cited__row">
                 <span className="cited__number">[{source.documentId}]</span>
                 <div className="cited__body">
-                  <p className="cited__title">{source.title}</p>
+                  <p className="cited__title"><ZoteroLink itemKey={source.itemKey} groupId={source.groupId}>{source.title}</ZoteroLink></p>
                   <p className="cited__meta">
                     {(source.author || "Unknown author").replace(/,(?=\S)/g, ", ")}
                     {source.year ? ` (${source.year})` : ""}
@@ -70,7 +76,14 @@ const SourcesPanel: React.FC = () => {
                     )}
                     <a className="cited__link" href={`https://scholar.google.com/scholar?q=${query}`} target="_blank" rel="noreferrer">Google Scholar</a>
                     <a className="cited__link" href={`https://www.semanticscholar.org/search?q=${query}&sort=Relevance`} target="_blank" rel="noreferrer">Semantic Scholar</a>
+                    {source.itemId && (
+                      <button type="button" className="btn" aria-expanded={isOpen} aria-controls={connectedId}
+                        onClick={() => setOpenId(isOpen ? null : source.documentId)}>Connected papers</button>
+                    )}
                   </div>
+                  {source.itemId && isOpen && (
+                    <div id={connectedId}><ConnectedPapers itemId={source.itemId} /></div>
+                  )}
                 </div>
               </li>
             );

@@ -6,13 +6,13 @@ The application implements a multi-stage retrieval pipeline designed for academi
 
 ## Retrieval Pipeline
 
-**Query Processing.** For multi-turn conversations, the system rewrites follow-up questions into standalone queries before retrieval. This ensures that questions containing pronouns or contextual references can be properly matched against the document corpus without relying on conversation history.
+**Query Processing.** Each chat turn is read before it is searched (`backend/turn.py`). Rules decide whether it is a question, an overview request, an instruction to search wider, or a question about the sources already shown, and a message that names no topic of its own takes the conversation's topic. When a model is set up, small model calls may write the search phrase or place a plain question the rules left open. This ensures that questions containing pronouns or contextual references can be properly matched against the document corpus without relying on conversation history.
 
 **Hybrid Search.** The system combines dense vector search (using sentence transformer embeddings) with sparse BM25 keyword search. The keyword index is a SQLite FTS5 table stored next to the ChromaDB database, one per embedding model; the same file holds each passage's text and one metadata row per item, so scope filters and counts never walk chunks, and ChromaDB holds only vectors and per-chunk metadata (given the text as well, it indexed it twice more and that was most of its file). The two stores are updated as items are indexed or removed and reconciled if they ever disagree, so no in-memory index is built or loaded regardless of library size. Both result sets are merged using Reciprocal Rank Fusion, which scores each document based on its rankings from both retrieval methods. This approach captures both semantic similarity and exact keyword matches, improving recall for queries that contain specific terminology or proper nouns.
 
 **Cross-Encoder Reranking.** After initial retrieval, candidates are reranked using a cross-encoder model that processes the query and each document together. This provides more accurate relevance scoring than the initial bi-encoder embeddings, which encode queries and documents independently.
 
-**Diversity Controls.** The final selection enforces per-document limits to prevent a single highly-relevant paper from dominating the context window. The system uses two modes: focused queries (with active filters or results concentrated in few papers) allow up to 8 snippets per paper with 10 total snippets, while broad queries cap at 3 snippets per paper with 6 total snippets.
+**Diversity Controls.** The final selection enforces per-document limits to prevent a single highly-relevant paper from dominating the context window. In chat, each paper gets its best passage before any paper gets a second, and passages in which library papers cite a top result compete with the rest. The system uses two modes: focused queries (with active filters or results concentrated in few papers) allow up to 8 passages per paper with 10 in total, other queries 3 per paper with 6 in total (8 for an overview or a wider search); the limits grow with the model's context window. The model is shown each passage with the text before and after it.
 
 ## Metadata Filtering
 
@@ -22,7 +22,7 @@ Filter processing uses a hybrid approach due to ChromaDB's operator limitations.
 
 ## Conversation Management
 
-The system maintains stateful conversation sessions with distinct handling for initial and follow-up turns. The first message in a session embeds retrieved evidence directly in the user message, while subsequent messages contain only the question itself, relying on conversation history for context. This prevents redundant context accumulation and manages token budgets more efficiently. Session messages are trimmed based on the active provider's context window, keeping the most recent exchanges while ensuring the conversation fits within model limits.
+The system maintains stateful conversation sessions. Every turn embeds its own retrieved passages in the user message. Only the last exchange (the question and its answer) is sent again; older questions go as a list, without their answers, and the passages of earlier turns are not repeated (`ConversationStore.context_for_turn` in `backend/conversation_store.py`). An exchange too long for the active provider's context window is dropped, and its question joins the list.
 
 ## Multi-Provider Support
 

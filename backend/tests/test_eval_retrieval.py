@@ -31,3 +31,14 @@ def test_summary_groups_by_intent():
     s = ev.summarise(rows)
     assert s["all"]["n"] == 2 and s["all"]["rr"] == 0.75 and s["all"]["median_ms"] == 7
     assert s["passage"]["page_hit"] == 0 and "page_hit" not in s["topic"]
+
+
+def test_search_stats_count_bands_rerank_calls_and_fused_hits():
+    res = {"items": [{"band": "strong"}, {"band": "good"}, {"band": "good"}, {"band": "see_also"}]}
+    trace = {"rerank": [(30, 1200.0), (10, 300.0)],
+             "fused": [{"metadatas": [[{"item_id": 1}, {"item_id": 2}, {"item_id": 3}]]}]}
+    row = ev.search_stats(res, trace, {"A": 2, "B": 1, "Z": 0}, lambda ids: [{1: "X", 2: "A", 3: "B"}[i] for i in ids])
+    assert (row["listed"], row["strong"], row["good"], row["weak"], row["see_also"]) == (4, 1, 2, 0, 1)
+    assert (row["rerank_n"], row["rerank_ms"], row["rerank_ms_all"]) == (30, 1200, 1500)
+    assert row["fused_hit@20"] == 1 and row["fused_recall@20"] == 1.0
+    assert ev.percentile(list(range(1, 21)), 0.95) == 19 and ev.percentile([7], 0.95) == 7

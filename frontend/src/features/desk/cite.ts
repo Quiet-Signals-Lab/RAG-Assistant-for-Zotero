@@ -7,7 +7,7 @@
  */
 import type { Citation, Creator } from "../../types/desk";
 
-export type Segment = { text: string; italic?: boolean };
+export type Segment = { text: string; italic?: boolean; title?: boolean };
 
 /** What a row knows even when Zotero could not be read: the index's own metadata. */
 export interface CitableItem {
@@ -74,7 +74,7 @@ function tidy(segments: Segment[]): Segment[] {
   for (const s of segments) {
     if (!s.text) continue;
     const last = out[out.length - 1];
-    if (last && !last.italic && !s.italic) last.text += s.text;
+    if (last && !last.italic && !s.italic && !last.title && !s.title) last.text += s.text;
     else out.push({ ...s });
   }
   for (const s of out) s.text = s.text.replace(/\s{2,}/g, " ").replace(/\.\./g, ".");
@@ -87,7 +87,7 @@ export function reference(item: CitableItem, maxAuthors = 20): Segment[] {
   const c = item.citation;
   if (!c) {
     const who = item.authors ? item.authors.split(",").map((s) => s.trim()).filter(Boolean).join(", ") + " " : "";
-    return tidy([{ text: `${who}(${item.year ?? "n.d."}). ` }, { text: item.title || "Untitled", italic: true }, { text: "." }]);
+    return tidy([{ text: `${who}(${item.year ?? "n.d."}). ` }, { text: item.title || "Untitled", italic: true, title: true }, { text: "." }]);
   }
 
   const seg: Segment[] = [];
@@ -102,14 +102,14 @@ export function reference(item: CitableItem, maxAuthors = 20): Segment[] {
   switch (c.item_type) {
     case "book": {
       const ed = c.edition ? ` (${edition(c.edition)} ed.)` : "";
-      seg.push({ text: title, italic: true }, { text: `${ed}${stop(title + ed)} ` });
+      seg.push({ text: title, italic: true, title: true }, { text: `${ed}${stop(title + ed)} ` });
       if (c.publisher) seg.push({ text: `${c.publisher}.` });
       break;
     }
     case "bookSection":
     case "encyclopediaArticle":
     case "dictionaryEntry": {
-      seg.push({ text: `${title}${stop(title)} ` });
+      seg.push({ text: title, title: true }, { text: `${stop(title)} ` });
       if (c.container) {
         const eds = c.creators.filter((x) => x.role === "editor");
         const edNames = eds.map((e) => `${e.first ? initials(e.first) + " " : ""}${e.last}`);
@@ -122,7 +122,7 @@ export function reference(item: CitableItem, maxAuthors = 20): Segment[] {
     case "journalArticle":
     case "magazineArticle":
     case "newspaperArticle": {
-      seg.push({ text: `${title}${stop(title)} ` });
+      seg.push({ text: title, title: true }, { text: `${stop(title)} ` });
       if (c.container) {
         seg.push({ text: c.container, italic: true });
         if (c.volume) seg.push({ text: ", " }, { text: c.volume, italic: true });
@@ -133,23 +133,23 @@ export function reference(item: CitableItem, maxAuthors = 20): Segment[] {
       break;
     }
     case "conferencePaper": {
-      seg.push({ text: `${title}${stop(title)} ` });
+      seg.push({ text: title, title: true }, { text: `${stop(title)} ` });
       if (c.container) seg.push({ text: "In " }, { text: c.container, italic: true }, { text: `${pages ? ` (pp. ${pages})` : ""}. ` });
       if (c.publisher) seg.push({ text: `${c.publisher}.` });
       break;
     }
     case "report": {
       const number = c.report_number ? ` (Report No. ${c.report_number})` : "";
-      seg.push({ text: title, italic: true }, { text: `${number}${stop(title + number)} ` });
+      seg.push({ text: title, italic: true, title: true }, { text: `${number}${stop(title + number)} ` });
       if (c.publisher) seg.push({ text: `${c.publisher}.` });
       break;
     }
     case "thesis": {
-      seg.push({ text: title, italic: true }, { text: ` [${c.thesis_type || "Thesis"}${c.publisher ? `, ${c.publisher}` : ""}].` });
+      seg.push({ text: title, italic: true, title: true }, { text: ` [${c.thesis_type || "Thesis"}${c.publisher ? `, ${c.publisher}` : ""}].` });
       break;
     }
     default: {
-      seg.push({ text: title, italic: true }, { text: `${stop(title)} ` });
+      seg.push({ text: title, italic: true, title: true }, { text: `${stop(title)} ` });
       if (c.container) seg.push({ text: c.container, italic: true }, { text: ". " });
       else if (c.publisher) seg.push({ text: `${c.publisher}.` });
     }

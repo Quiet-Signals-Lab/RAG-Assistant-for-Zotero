@@ -6,6 +6,7 @@ import os
 import re
 import sqlite3
 import sys
+import threading
 import logging
 
 # Force UTF-8 on stdout/stderr so print() of non-ASCII content (emoji, CJK
@@ -41,6 +42,7 @@ from starlette.concurrency import run_in_threadpool
 from typing import Optional
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from backend import clerk as clerk_module
 from backend.interface import ZoteroChatbot
 from backend.vector_db import ChromaClient
 from backend.zotero_dbase import ZoteroLibrary
@@ -169,7 +171,10 @@ def load_settings(profile_id: str = None):
         "deskReadTimeout": 8,    # seconds to wait for that reading before using the library's
         "deskAlsoTry": True,     # next searches chosen from the results' terms
         "deskThemes": True,      # group the results into labelled themes
+        "graphOnlineCitations": False,  # send each paper's DOI to Semantic Scholar to fetch its reference list
         "deskClerkCloud": False, # let the clerk use a cloud provider: queries and passages are sent to it
+        "graphCloud": False,     # let the connections' model steps use a cloud provider: passages are sent to it
+        "graphLookFor": {"methods": True, "data": True, "sources": False},  # which kinds of thing the Connections build looks for
         "providers": {
             "ollama": {
                 "enabled": True,
@@ -351,11 +356,44 @@ def initialize_chatbot():
     for provider_id, creds in provider_credentials.items():
         set_embedding_credentials(provider_id, creds)
 
+    from backend.graph.corrections import Corrections
+    from backend.graph.maps import Maps
+    profile_id = active['id']
+    load_graph = lambda: profile_manager.load_graph_state(profile_id)
+    save_graph = lambda state: profile_manager.save_graph_state(profile_id, state)
+    graph_file_lock = threading.Lock()  # corrections and maps rewrite the same file from the endpoints' thread pool
+    new_chatbot.graph.corrections = Corrections(load=load_graph, save=save_graph, lock=graph_file_lock)
+    new_chatbot.graph.maps = Maps(load=load_graph, save=save_graph, lock=graph_file_lock)
+    new_chatbot.graph_builder.online = bool(settings.get("graphOnlineCitations", False))
+    new_chatbot.graph_builder.cloud_consent = settings.get("graphCloud") is True
+    from backend.graph.answers import AnswerCache
+    new_chatbot.graph_builder.answers = AnswerCache(str(profile_manager.get_profile_graph_answers_file(active['id'])))
+    _apply_look_for(new_chatbot, settings)  # before the start below, or it builds with the defaults
+    # a library indexed before connections existed has no indexing run to build them
+    new_chatbot.graph_builder.start(cloud=bool(settings.get("graphCloud", False)))
+
     return new_chatbot
 
 # ---------------------------------------------------------------------------
 # Security helpers
 # ---------------------------------------------------------------------------
+
+def _look_for(value) -> dict:
+    """The three Look for groups as booleans: defaults fill gaps, other keys are dropped."""
+    from backend.graph.things import DEFAULT_LOOK_FOR
+    value = value if isinstance(value, dict) else {}
+    return {k: bool(value.get(k, d)) for k, d in DEFAULT_LOOK_FOR.items()}
+
+
+def _apply_look_for(bot, settings: dict, previous: Optional[dict] = None) -> bool:
+    """Give both halves of things the setting. True when a group was turned on since `previous`, so papers need
+    another look; turning one off only hides it."""
+    now = _look_for(settings.get("graphLookFor"))
+    bot.graph_things.look_for = dict(now)
+    bot.graph.things.look_for = dict(now)
+    before = _look_for(previous)
+    return any(now[k] and not before[k] for k in now)
+
 
 def _validate_profile_id(profile_id: str) -> None:
     """Reject (400) a profile_id with characters outside [a-zA-Z0-9_-]."""
@@ -611,15 +649,16 @@ def chat_post(payload: dict = Body(...)):
         if session_id:
             _restore_session(session_id)
 
-        payload_out = chatbot.chat(
-            query, 
-            filter_item_ids=filter_ids if filter_ids else None,
-            session_id=session_id,
-            use_metadata_filters=use_metadata_filters,
-            manual_filters=manual_filters,
-            use_rrf=use_rrf,
-            max_sources=max_sources,
-        )
+        with clerk_module.FOREGROUND.foreground():
+            payload_out = chatbot.chat(
+                query, 
+                filter_item_ids=filter_ids if filter_ids else None,
+                session_id=session_id,
+                use_metadata_filters=use_metadata_filters,
+                manual_filters=manual_filters,
+                use_rrf=use_rrf,
+                max_sources=max_sources,
+            )
         return payload_out
     except HTTPException:
         raise
@@ -684,6 +723,7 @@ async def search(request: Request, payload: dict = Body(...)):
     from the query, default true), "item_ids"?: [str] (search only these),
     "exclude_item_ids"?: [str] (set these aside)}. A model reads the query only when
     the desk settings allow it and the library reader leaves something unread.
+    "connected"?: false leaves out the connected papers, which POST /api/search/connected then answers.
     """
     query = str(payload.get("query") or "").strip()
     if not query:
@@ -695,22 +735,53 @@ async def search(request: Request, payload: dict = Body(...)):
     exclude_ids = _id_list(payload.get("exclude_item_ids"))
     settings = load_settings()
     _clerk_settings(settings)
-    async with _SEARCH_SLOT:
-        if await request.is_disconnected():
-            raise HTTPException(status_code=499, detail="The search was abandoned before it started.")
-        try:
-            return await run_in_threadpool(
-                chatbot.search,
-                query,
-                manual_filters=manual_filters,
-                use_metadata_filters=bool(payload.get("use_metadata_filters", True)),
-                filter_item_ids=item_ids or None,
-                exclude_item_ids=exclude_ids or None,
-                read_with_model=bool(settings.get("deskReadQuery", True)),
-                read_timeout=float(settings.get("deskReadTimeout", 8) or 8),
-            )
-        except Exception as e:
-            raise _retrieval_failure(e)
+    with clerk_module.FOREGROUND.foreground():
+        async with _SEARCH_SLOT:
+            if await request.is_disconnected():
+                raise HTTPException(status_code=499, detail="The search was abandoned before it started.")
+            try:
+                return await run_in_threadpool(
+                    chatbot.search,
+                    query,
+                    manual_filters=manual_filters,
+                    use_metadata_filters=bool(payload.get("use_metadata_filters", True)),
+                    filter_item_ids=item_ids or None,
+                    exclude_item_ids=exclude_ids or None,
+                    read_with_model=bool(settings.get("deskReadQuery", True)),
+                    read_timeout=float(settings.get("deskReadTimeout", 8) or 8),
+                    with_connected=bool(payload.get("connected", True)),
+                )
+            except Exception as e:
+                raise _retrieval_failure(e)
+
+
+@app.post("/api/search/connected")
+async def search_connected(request: Request, payload: dict = Body(...)):
+    """The papers the graph links to a search's results, for a search sent with "connected": false.
+
+    Body: {"manual_filters"?, "exclude_item_ids"? as sent to the search, and from its response
+    "topic": scope.topic, "extracted"?: scope.extracted, "items": [{item_id, band}]}.
+    Returns {"connected": [...], "linked": {item_id: {cited_by, cites, shared}}}.
+    """
+    raw_items = payload.get("items")
+    items = [{"item_id": str(i["item_id"]), "band": str(i.get("band") or "")}
+             for i in (raw_items if isinstance(raw_items, list) else []) if isinstance(i, dict) and i.get("item_id")]
+    topic = str(payload.get("topic") or "").strip()
+    extracted = payload.get("extracted")
+    if not items or not topic or len(items) > 200 or (extracted is not None and not isinstance(extracted, dict)):
+        raise HTTPException(status_code=400, detail="Send the topic and the items of the search.")
+    manual_filters = _clean_filters(payload.get("manual_filters"))
+    with clerk_module.FOREGROUND.foreground():
+        async with _SEARCH_SLOT:
+            if await request.is_disconnected():
+                raise HTTPException(status_code=499, detail="The search was abandoned before it started.")
+            try:
+                return await run_in_threadpool(
+                    chatbot.connected_for, items, topic, manual_filters, extracted,
+                    _id_list(payload.get("exclude_item_ids")) or None,
+                )
+            except Exception as e:
+                raise _retrieval_failure(e)
 
 
 def _clerk_settings(settings: dict) -> None:
@@ -780,6 +851,9 @@ async def annotate(request: Request, payload: dict = Body(...)):
         # to return before closing the generator (closing a running one raises).
         worker = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="annotate-stream")
         pending = None
+        # Held until the stream ends, is abandoned or raises (the finally below).
+        gate = clerk_module.FOREGROUND.foreground()
+        gate.__enter__()
         try:
             while True:
                 if await request.is_disconnected():
@@ -790,11 +864,16 @@ async def annotate(request: Request, payload: dict = Body(...)):
                     break
                 yield _json.dumps(event, ensure_ascii=False) + "\n"
         finally:
+            worker.shutdown(wait=False)  # a call still running finishes and fires its callbacks
+            # An abandoned stream keeps the mark until its running call returns.
             if pending is not None and not pending.done():
                 pending.add_done_callback(close)
+                pending.add_done_callback(lambda _: gate.__exit__(None, None, None))
             else:
-                close()
-            worker.shutdown(wait=False)
+                try:
+                    close()
+                finally:
+                    gate.__exit__(None, None, None)
 
     return StreamingResponse(stream(), media_type="application/x-ndjson")
 
@@ -822,6 +901,351 @@ def desk_chain(payload: dict = Body(...)):
     if out is None:
         raise HTTPException(status_code=404, detail="This item is not in your Zotero library.")
     return out
+
+
+@app.get("/api/graph/status")
+def graph_status():
+    try:
+        builder = chatbot.graph_builder
+        # Connections' own rule (graphCloud), not the desk's /api/desk/model "available"
+        things = chatbot.graph_things
+        return {**builder.status(), "model_problem": builder.model_problem(builder.cloud_consent),
+                "regrouping": things.regrouping, "regroup_error": _regroup_problem(things.error, builder)}
+    except Exception as e:
+        raise _fail(e)
+
+
+def _regroup_problem(reason: str, builder) -> str:
+    """The reader's wording for why grouping stopped; ThingBuilder.error holds the raw reason."""
+    from backend.graph.builder import NOT_ANSWERING
+    if not reason:
+        return ""
+    if reason == "timeout":
+        return NOT_ANSWERING
+    if reason.startswith("no_model"):
+        return builder.model_problem(builder.clerk.allow_cloud) or "No language model is set up. Choose one under Language model."
+    return "Grouping stopped before it finished. Try again."
+
+
+@app.post("/api/graph/build")
+def graph_build(payload: dict = Body(default={})):
+    if chatbot.is_indexing:
+        raise HTTPException(status_code=409, detail="Wait for indexing to finish.")
+    try:
+        steps = payload.get("steps") or None
+        if steps is not None and (not isinstance(steps, list) or not all(isinstance(s, str) for s in steps)):
+            raise HTTPException(status_code=400, detail="Send steps as a list of step names.")
+        # the cloud needs both the graphCloud setting and this request asking for it; deskClerkCloud never counts.
+        # A request that does not say (Update connections) leaves it to the builder's standing consent.
+        cloud = bool(payload.get("cloud")) and bool(load_settings().get("graphCloud")) if "cloud" in payload else None
+        if steps:
+            problem = chatbot.graph_builder.model_problem(chatbot.graph_builder.cloud_consent if cloud is None else cloud)
+            if problem:
+                raise HTTPException(status_code=409, detail=problem)
+        return {"started": chatbot.graph_builder.start(steps=steps, cloud=cloud)}
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise _fail(e, 400)
+    except Exception as e:
+        raise _fail(e)
+
+
+@app.post("/api/graph/regroup")
+def graph_regroup(payload: dict = Body(default={})):
+    if chatbot.is_indexing:
+        raise HTTPException(status_code=409, detail="Wait for indexing to finish.")
+    try:
+        builder = chatbot.graph_builder
+        if builder.status()["running"]:
+            raise HTTPException(status_code=409, detail="Wait for the connections build to finish.")
+        if builder.paused_by_reader:
+            raise HTTPException(status_code=409, detail="Connections are paused in Library.")
+        if chatbot.graph_things.regrouping:  # before allow_cloud, which the running regroup is using
+            return {"started": False}
+        cloud = bool(payload.get("cloud")) and bool(load_settings().get("graphCloud"))
+        problem = builder.model_problem(cloud)
+        if problem:
+            raise HTTPException(status_code=409, detail=problem)
+        builder.clerk.allow_cloud = cloud
+        return {"started": chatbot.graph_things.start_regroup()}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise _fail(e)
+
+
+@app.post("/api/graph/regroup/stop")
+def graph_regroup_stop():
+    chatbot.graph_things.stop()
+    return {"stopped": True}
+
+
+@app.get("/api/graph/thing/{thing_id}")
+def graph_thing(thing_id: str):
+    try:
+        return chatbot.graph.thing(thing_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="That method, dataset or source is no longer shared by two of your papers.")
+    except Exception as e:
+        raise _fail(e)
+
+
+@app.get("/api/graph/review")
+def graph_review():
+    try:
+        return chatbot.graph.review()
+    except Exception as e:
+        raise _fail(e)
+
+
+@app.post("/api/graph/review")
+def graph_answer_review(payload: dict = Body(...)):
+    review_id = payload.get("id")
+    if not isinstance(review_id, int) or isinstance(review_id, bool):
+        raise HTTPException(status_code=400, detail="Send the id of a pair.")
+    try:
+        return chatbot.graph.answer_review(review_id, payload.get("answer"))
+    except KeyError:
+        raise HTTPException(status_code=404, detail="That pair has already been answered.")
+    except ValueError as e:
+        raise _fail(e, 400)
+    except Exception as e:
+        raise _fail(e)
+
+
+@app.post("/api/graph/focus")
+def graph_focus(payload: dict = Body(...)):
+    item_id = payload.get("item_id")
+    if not isinstance(item_id, str) or not item_id:
+        raise HTTPException(status_code=400, detail="Send the item_id of a paper.")
+    try:
+        chatbot.graph_builder.focus(item_id)
+        return {"focused": True}
+    except Exception as e:
+        raise _fail(e)
+
+
+@app.get("/api/graph/estimate")
+def graph_estimate(steps: str = Query("")):
+    try:
+        return chatbot.graph_builder.estimate([s for s in steps.split(",") if s])
+    except ValueError as e:
+        raise _fail(e, 400)
+    except Exception as e:
+        raise _fail(e)
+
+
+@app.post("/api/graph/compare")
+def graph_compare(payload: dict = Body(...)):
+    from backend.graph import aspects
+    from backend.graph.jobs import ASPECTS, THING_KINDS
+    item_ids, columns = payload.get("item_ids"), payload.get("columns")
+    if not isinstance(item_ids, list) or not item_ids or not all(isinstance(i, str) and i.isascii() and i.isdigit() for i in item_ids):
+        raise HTTPException(status_code=400, detail="Send item_ids as a list of papers.")
+    asked, item_ids = len(item_ids), item_ids[:aspects.COMPARE_LIMIT]  # the table shows the first ones and says how many were asked
+    if columns is None:
+        columns = list(ASPECTS)
+    if not isinstance(columns, list) or not columns:
+        raise HTTPException(status_code=400, detail="Send columns as a list.")
+    # a thing column is "thing:<kind>": "method" and "problem" are aspects and thing kinds both
+    unknown = next((c for c in columns if not (c in ASPECTS or (isinstance(c, str) and c.startswith("thing:") and c[6:] in THING_KINDS))), None)
+    if unknown is not None:
+        raise HTTPException(status_code=400, detail=f"Unknown column: {unknown}")
+    if chatbot.is_indexing:  # indexing holds the builder, and want_cells would release it
+        raise HTTPException(status_code=409, detail="Wait for indexing to finish.")
+    try:
+        builder = chatbot.graph_builder
+        cloud = bool(payload.get("cloud")) and bool(load_settings().get("graphCloud"))
+        problem = builder.model_problem(cloud)
+        thing_columns = [c for c in columns if c not in ASPECTS]
+        out = aspects.compare_rows(item_ids, [c for c in columns if c in ASPECTS], store=chatbot.graph_store,
+                                   chroma=chatbot.chroma, model_ready=problem == "")
+        missing = out.pop("missing")
+        if thing_columns:
+            shown = [r["paper"]["item_id"] for r in out["rows"]]
+            cells = chatbot.graph.thing_cells(shown, [c[6:] for c in thing_columns]) if shown else {}
+            for r in out["rows"]:
+                r["cells"].update({c: cells[r["paper"]["item_id"]][c[6:]] for c in thing_columns})
+            out["columns"] = columns
+        if asked > aspects.COMPARE_LIMIT:
+            out["total"] = asked
+        if builder.paused_by_reader:  # the reader's Pause holds until they start again in Library
+            return {**out, "pending": sum(len(c) for c in missing.values()), "working": False,
+                    "error": "Connections are paused in Library."}
+        if missing:  # with no model the cells come from headings, stored as no_model, and stop being missing
+            builder.want_cells(missing, cloud=cloud)
+        return {**out, "pending": sum(len(c) for c in missing.values()),
+                "working": builder.cells_working(), "error": problem or builder.status()["error"]}
+    except ValueError as e:
+        raise _fail(e, 400)
+    except Exception as e:
+        raise _fail(e)
+
+
+@app.post("/api/graph/pause")
+def graph_pause():
+    try:
+        chatbot.graph_builder.pause()
+        return {"paused": True}
+    except Exception as e:
+        raise _fail(e)
+
+
+@app.get("/api/graph/item/{item_id}")
+def graph_item(item_id: str):
+    try:
+        return chatbot.graph.for_item(item_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="This paper's connections are not ready yet.")
+    except Exception as e:
+        raise _fail(e)
+
+
+@app.get("/api/graph/link")
+def graph_link(a: str = Query(...), b: str = Query(...)):
+    if a == b:
+        raise HTTPException(status_code=400, detail="Choose two different papers.")
+    try:
+        return chatbot.graph.link(a, b)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="This paper's connections are not ready yet.")
+    except Exception as e:
+        raise _fail(e)
+
+
+@app.get("/api/graph/pdf/{item_id}")
+def graph_pdf(item_id: str):
+    try:
+        meta = chatbot.chroma.get_item_metadata(item_id)
+        if meta is None:
+            raise HTTPException(status_code=404, detail="That paper is not in the index.")
+        try:
+            entry = chatbot.zlib.get_bibliographic([item_id]).get(str(item_id)) or {}
+        except Exception as e:  # a locked Zotero still leaves the stored path
+            logger.warning("Could not read the PDF key from the Zotero database: %s", e)
+            entry = {}
+        return {"pdf_key": entry.get("pdf_key"), "group_id": entry.get("group_id"), "pdf_path": meta.get("pdf_path") or ""}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise _fail(e)
+
+
+@app.post("/api/graph/map")
+def graph_map(payload: dict = Body(...)):
+    item_ids = payload.get("item_ids")
+    if not isinstance(item_ids, list) or not item_ids:
+        raise HTTPException(status_code=400, detail="Send item_ids as a list of papers.")
+    try:
+        return chatbot.graph.map(
+            [str(i) for i in item_ids],
+            kinds=payload.get("kinds"),
+            year_from=payload.get("year_from"),
+            year_to=payload.get("year_to"),
+            collection=payload.get("collection"),
+            expand=payload.get("expand"),
+            limit=int(payload.get("limit") or 60),
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="This paper's connections are not ready yet.")
+    except (TypeError, ValueError) as e:
+        raise _fail(e, 400)
+    except Exception as e:
+        raise _fail(e)
+
+
+@app.get("/api/graph/corrections")
+def graph_corrections():
+    try:
+        return {"corrections": chatbot.graph.corrections.all()}
+    except Exception as e:
+        raise _fail(e)
+
+
+@app.post("/api/graph/corrections")
+def graph_add_correction(payload: dict = Body(...)):
+    data = dict(payload)
+    kind = data.pop("kind", None)
+    try:
+        return chatbot.graph.corrections.add(kind, data)
+    except ValueError as e:
+        raise _fail(e, 400)
+    except Exception as e:  # includes OSError when the profile file cannot be saved
+        raise _fail(e)
+
+
+@app.delete("/api/graph/corrections/{correction_id}")
+def graph_undo_correction(correction_id: str):
+    try:
+        undone = chatbot.graph.corrections.undo(correction_id)
+    except Exception as e:  # includes OSError when the profile file cannot be saved
+        raise _fail(e)
+    if not undone:
+        raise HTTPException(status_code=404, detail="That correction was not found.")
+    return {"undone": True}
+
+
+@app.get("/api/graph/maps")
+def graph_maps():
+    try:
+        # a hand-edited row that is not a map is skipped rather than failing the list
+        maps = [m for m in chatbot.graph.maps.all() if isinstance(m, dict) and isinstance(m.get("item_ids"), list)]
+        present = chatbot.graph_store.facts(list(dict.fromkeys(i for m in maps for i in m.get("item_ids", []))))
+        # the file is not rewritten: a paper that left the index is only left out of what is shown
+        return {"maps": [{**m, "item_ids": [i for i in m.get("item_ids", []) if i in present],
+                          "seeds": [i for i in (m.get("seeds") if isinstance(m.get("seeds"), list) else []) if i in present],
+                          "missing": sum(i not in present for i in m.get("item_ids", []))} for m in maps]}
+    except Exception as e:
+        raise _fail(e)
+
+
+@app.put("/api/graph/maps/{map_id}")
+def graph_put_map(map_id: str, payload: dict = Body(...)):
+    try:
+        return chatbot.graph.maps.put(map_id, payload)
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise _fail(e, 400)
+    except Exception as e:  # includes OSError when the profile file cannot be saved
+        raise _fail(e)
+
+
+@app.delete("/api/graph/maps/{map_id}")
+def graph_delete_map(map_id: str):
+    try:
+        deleted = chatbot.graph.maps.delete(map_id)
+    except Exception as e:  # includes OSError when the profile file cannot be saved
+        raise _fail(e)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="No such map.")
+    return {"deleted": True}
+
+
+@app.post("/api/graph/map_request")
+def graph_map_request(payload: dict = Body(...)):
+    """Read a typed request into the map's settings with the desk's clerk; with no model the settings come back as sent."""
+    from backend.graph.maps import clean_settings
+    from backend.graph.map_request import MAP_REQUEST, map_request_input, message
+    text = " ".join(str(payload.get("text") or "").split())
+    if not text:
+        raise HTTPException(status_code=400, detail="Type what the map should show.")
+    if len(text) > 500:
+        raise HTTPException(status_code=400, detail="Keep the request under 500 characters.")
+    if not isinstance(payload.get("settings"), dict):
+        raise HTTPException(status_code=400, detail="Send the map's current settings.")
+    settings = clean_settings(payload["settings"])
+    raw_kinds = payload.get("kinds") if isinstance(payload.get("kinds"), list) else []
+    kinds = [{"id": k["id"][:40], "label": str(k.get("label") or "")[:60]}
+             for k in raw_kinds if isinstance(k, dict) and isinstance(k.get("id"), str) and k["id"]][:30]
+    raw_colls = payload.get("collections") if isinstance(payload.get("collections"), list) else []
+    collections = [c[:200] for c in raw_colls if isinstance(c, str) and c][:200]
+    _clerk_settings(load_settings())
+    with clerk_module.FOREGROUND.foreground():
+        result = chatbot.clerk.run(MAP_REQUEST, map_request_input(text, kinds, collections, settings))
+    changed = result.value != settings
+    return {"settings": result.value, "changed": changed, "message": message(result, changed)}
 
 
 @app.get("/api/desk/model")
@@ -1095,6 +1519,8 @@ def metadata_sync():
         # Use the migration class to update metadata (it fetches fresh data from Zotero)
         migration = MetadataMigration(chatbot.chroma, chatbot.zlib)
         summary = migration.migrate_all_metadata()
+        if not chatbot.is_indexing:  # indexing pauses the builder because a reindex clears links mid-build
+            chatbot.graph_builder.start()  # tags and collections changed in Zotero reach the papers' facts
         
         logger.info(f"[metadata_sync] Sync completed: {summary}")
         
@@ -1541,6 +1967,7 @@ def delete_profile(profile_id: str, force: bool = Query(False)):
         if force and active and active["id"] == profile_id and others:
             # The chatbot has this profile's index open, so it must move off it first.
             profile_manager.set_active_profile(others[0]["id"])
+            chatbot.stop_graph()
             chatbot = initialize_chatbot()
         success = profile_manager.delete_profile(profile_id, force=force)
         if not success and profile_manager.get_profile_dir(profile_id).exists():
@@ -1569,6 +1996,7 @@ def activate_profile(profile_id: str):
             raise HTTPException(status_code=404, detail=f"Profile '{profile_id}' not found")
         
         # Reinitialize chatbot with new profile
+        chatbot.stop_graph()
         chatbot = initialize_chatbot()
         
         return {
@@ -1731,7 +2159,15 @@ def update_settings(settings: dict = Body(...)):
         if zotero_moved and chatbot.is_indexing:
             raise HTTPException(status_code=409, detail="Indexing is running. Wait for it to finish or stop it before changing where Zotero is.")
 
+        if "graphLookFor" in settings:  # top-level keys are replaced wholesale, so keep only the three groups
+            updated_settings["graphLookFor"] = _look_for(settings["graphLookFor"])
         if save_settings(updated_settings):
+            if "graphLookFor" in settings and _apply_look_for(chatbot, updated_settings, current_settings.get("graphLookFor")):
+                chatbot.graph_things.forget_progress()  # a group turned on: every paper needs another look
+            chatbot.graph_builder.online = bool(updated_settings.get("graphOnlineCitations", False))
+            chatbot.graph_builder.cloud_consent = updated_settings.get("graphCloud") is True
+            if not chatbot.graph_builder.cloud_consent:
+                chatbot.graph_builder.clerk.allow_cloud = False  # a cloud run under way stops at its next call
             # Update global paths if they changed
             if "zoteroPath" in settings:
                 DB_PATH = settings["zoteroPath"]
@@ -1776,6 +2212,8 @@ def update_settings(settings: dict = Body(...)):
                             profile_chroma_path = profile_manager.get_profile_chroma_path(active['id'])
                             chroma_path = updated_settings.get("chromaPath", profile_chroma_path)
                             chatbot.chroma = ChromaClient(chroma_path, embedding_model_id=new_embedding_model)
+                            chatbot.wire_graph()
+                            chatbot.graph_builder.start()  # the new index may already hold papers
                         else:
                             logger.info(f"Embedding model unchanged: {chatbot.embedding_model_id}")
                 except Exception as e:

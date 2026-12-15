@@ -65,7 +65,8 @@ The app is not notarised on Windows and may throw a safety warning.
 - **Queries read for their limits**: "courier strikes since 2015, not about Deliveroo" or "Berlant's books on affect" set years, authors, tags, collections, item types and exclusions from your library's own names, as chips you can remove
 - **Known items**: a DOI, ISBN, arXiv id, quoted title, or author and year pins that item above the list, with "search inside this"
 - **Group and narrow**: group the list by decade, kind of item, collection, first author, journal, or theme; narrow to the busiest decade or collection; set the top results aside to see what else there is; "more like this" from any item
-- **References and citations**: what an item cites and what cites it, from Semantic Scholar, with the works already in your library marked (only the item's DOI or title is sent, and only when you ask)
+- **Connected papers**: the papers in your library linked to an item, in the Evidence panel, from the Sources panel in chat, and as "Connected to these results" under search results. The links come from the **Connections** section of the Library panel: "Citations between your papers" and "Similar passages", two automatic steps that need no language model
+- **References and citations**: under Connected papers, "Cites, or is cited by" has "Look up online": what an item cites and what cites it, from Semantic Scholar, with the works already in your library marked (only the item's DOI or title is sent, and only when you ask)
 - **Export**: copy APA references, or save the list as BibTeX, RIS, or a pathfinder (a Markdown subject guide with extracts and your pinned passages)
 - **Pins and query log**: keep passages across searches, per profile
 - **A language model (optional)**: reads limits out of your query, suggests next searches and names theme groups; measured on small local models. What it read from your query is shown under the search box

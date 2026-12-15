@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import Chain from "./Chain";
+import ConnectedPapers from "../graph/ConnectedPapers";
 import { useDesk, type Pin } from "./DeskContext";
 import { BandMark, Highlighted, opening, openPdf, Reference, showInZotero } from "./parts";
 
@@ -36,7 +36,7 @@ const ReadingList: React.FC = () => {
         <>
       <ul className="reading-list__items">
         {desk.pins.map((p) => {
-          const inResults = desk.result?.items.some((it) => it.item_id === p.itemId);
+          const inResults = desk.result?.items.concat(desk.result.connected ?? []).some((it) => it.item_id === p.itemId);
           return (
             <li key={p.id}>
               {inResults ? (
@@ -78,6 +78,8 @@ const Evidence: React.FC = () => {
   const item = desk.selected;
   const inContext = !!item && desk.inContext(item.item_id);
   const [failure, setFailure] = useState<string | null>(null);
+  const [tab, setTab] = useState<"passages" | "connected">("passages");
+  const [count, setCount] = useState<number | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
   // A new item starts at its reference, not wherever the last one was scrolled to.
@@ -98,6 +100,7 @@ const Evidence: React.FC = () => {
       id="desk-evidence"
       tabIndex={-1}
       onKeyDown={(e) => {
+        if ((e.target as HTMLElement).closest("input, select, textarea")) return;
         if (e.key === "Escape" || e.key === "ArrowLeft") {
           desk.setPane("browse");
           (document.querySelector(`.row__select[data-item="${item?.item_id ?? ""}"]`) as HTMLElement | null)?.focus();
@@ -118,7 +121,7 @@ const Evidence: React.FC = () => {
       ) : (
         <>
           <div className="evidence__item">
-            <p className="evidence__ref"><Reference item={item} /></p>
+            <p className="evidence__ref"><Reference item={item} link /></p>
             <div className="evidence__actions">
               {(item.citation?.pdf_key || item.pdf_path) && (
                 <button type="button" className="btn btn--primary" onClick={() => open(item.passages[0]?.page)}>
@@ -138,10 +141,19 @@ const Evidence: React.FC = () => {
               </button>
             </div>
             {failure && <p className="desk-notice desk-notice--error">{failure}</p>}
+          </div>
+
+          <div className="segmented evidence__tabs" role="group" aria-label="Show">
+            <button type="button" data-tab="passages" aria-pressed={tab === "passages"} onClick={() => setTab("passages")}>Passages</button>
+            <button type="button" data-tab="connected" aria-pressed={tab === "connected"} onClick={() => setTab("connected")}>
+              Connected papers{count !== null ? ` · ${count}` : ""}
+            </button>
+          </div>
+
+          <div hidden={tab !== "passages"}>
             <p className="evidence__count">
               {item.passages.length} passage{item.passages.length === 1 ? "" : "s"}, strongest first
             </p>
-          </div>
 
           {item.passages.length === 0 ? (
             <p className="evidence__empty">Matched by scope only: no passage in this item matched the query.</p>
@@ -173,10 +185,13 @@ const Evidence: React.FC = () => {
               })}
             </ol>
           )}
+          </div>
+
+          <div hidden={tab !== "connected"}>
+            <ConnectedPapers key={item.item_id} itemId={item.item_id} onCount={setCount} inSearch />
+          </div>
         </>
       )}
-
-      {item && <Chain key={item.item_id} item={item} />}
     </div>
   );
 };

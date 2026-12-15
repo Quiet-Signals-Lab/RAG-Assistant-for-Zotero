@@ -1,3 +1,5 @@
+import { errorFromResponse } from "./errors";
+
 /**
  * Backend URL resolution.
  *
@@ -19,20 +21,6 @@ const BACKEND_DOWN = "The app's background service is not responding. It may sti
 /** Window events: a request could not reach the backend, and it answers again. */
 const BACKEND_UNREACHABLE = "backend:unreachable";
 const BACKEND_BACK = "backend:back";
-
-/** Turn a non-2xx response into an Error carrying the backend's message. */
-async function errorFromResponse(res: Response): Promise<Error> {
-  const text = await res.text();
-  try {
-    const body = JSON.parse(text);
-    const detail = body?.detail ?? body?.error;
-    if (typeof detail === "string") return new Error(detail);
-    if (detail) return new Error(JSON.stringify(detail));
-  } catch {
-    // not JSON
-  }
-  return new Error(`Request failed: ${res.status} ${text}`);
-}
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const res = await apiFetch(path, {
@@ -60,4 +48,6 @@ async function apiFetch(path: string, options?: RequestInit): Promise<Response> 
   return res;
 }
 
+export type { ApiError } from "./errors";
+export { statusOf } from "./errors";
 export { BACKEND_BACK, BACKEND_DOWN, BACKEND_UNREACHABLE, BASE_URL, request, apiFetch };

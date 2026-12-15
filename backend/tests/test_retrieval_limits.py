@@ -18,9 +18,8 @@ class TestRetrievalLimits(unittest.TestCase):
         """Set up test fixtures with mocked dependencies."""
         # Mock the database and vector store to avoid file I/O
         with patch('backend.interface.ZoteroLibrary'), \
-             patch('backend.interface.ChromaClient'), \
-             patch('backend.interface.ConversationStore'), \
-             patch('backend.interface.QueryCondenser'):
+             patch('backend.interface.ChromaClient'), patch('backend.interface.GraphStore'), \
+             patch('backend.interface.ConversationStore'):
 
             self.chatbot = ZoteroChatbot(
                 db_path="/fake/path/zotero.sqlite",
@@ -253,9 +252,8 @@ class TestRetrievalLimitsIntegration(unittest.TestCase):
     def setUp(self):
         """Set up test fixtures."""
         with patch('backend.interface.ZoteroLibrary'), \
-             patch('backend.interface.ChromaClient'), \
-             patch('backend.interface.ConversationStore'), \
-             patch('backend.interface.QueryCondenser'):
+             patch('backend.interface.ChromaClient'), patch('backend.interface.GraphStore'), \
+             patch('backend.interface.ConversationStore'):
 
             self.chatbot = ZoteroChatbot(
                 db_path="/fake/path/zotero.sqlite",

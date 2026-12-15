@@ -437,6 +437,10 @@ class ProfileManager:
         """The reference desk's pins and query log for a profile."""
         return self.get_profile_dir(profile_id) / "desk.json"
 
+    def get_profile_graph_answers_file(self, profile_id: str) -> Path:
+        """The model's kept answers for Connections (derived data; can be rebuilt)."""
+        return self.get_profile_dir(profile_id) / "graph_answers.sqlite3"
+
     def load_desk_state(self, profile_id: str) -> Dict[str, Any]:
         """Pins and query log; empty when the desk has not saved any yet.
 
@@ -467,6 +471,48 @@ class ProfileManager:
             return True
         except Exception as e:
             logger.error(f"Error saving desk state: {e}")
+            return False
+
+    def get_profile_graph_file(self, profile_id: str) -> Path:
+        """The reader's corrections to the connections between papers, and their saved maps."""
+        return self.get_profile_dir(profile_id) / "graph.json"
+
+    def load_graph_state(self, profile_id: str) -> Dict[str, Any]:
+        """Corrections and maps; empty when none are saved yet.
+
+        An unreadable file is moved aside (graph.json.<time>.bad) rather than left for the
+        next save to overwrite, so the reader's work in it can still be recovered.
+        """
+        path = self.get_profile_graph_file(profile_id)
+        try:
+            data = self._read_json(path)
+            if not isinstance(data, dict):
+                raise ValueError("not an object")
+            return {**data, "version": 1, "corrections": data.get("corrections") or [], "maps": data.get("maps") or []}
+        except FileNotFoundError:
+            return {"version": 1, "corrections": [], "maps": []}
+        except ValueError as e:
+            logger.error(f"Unreadable graph state, moving it aside: {e}")
+            try:
+                # a second corruption must not overwrite the first copy
+                os.replace(path, path.with_name(f"graph.json.{datetime.now():%Y%m%d-%H%M%S-%f}.bad"))
+            except OSError as move_error:
+                logger.error(f"Could not move the unreadable graph state aside: {move_error}")
+            return {"version": 1, "corrections": [], "maps": []}
+
+    def save_graph_state(self, profile_id: str, state: Dict[str, Any]) -> bool:
+        path = self.get_profile_graph_file(profile_id)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            try:  # load treats an unreadable file as empty; saving that over it would destroy it
+                if not isinstance(self._read_json(path), dict):
+                    raise ValueError("not an object")
+            except FileNotFoundError:
+                pass
+            self._write_json(path, state)
+            return True
+        except Exception as e:
+            logger.error(f"Error saving graph state: {e}")
             return False
 
     def export_profile(self, profile_id: str, export_path: str) -> bool:

@@ -1,5 +1,6 @@
 #vector_db.py
 import chromadb
+import numpy as np
 from chromadb.config import Settings
 import logging
 import os
@@ -7,7 +8,10 @@ import re
 import sqlite3
 import unicodedata
 from contextlib import contextmanager
-from typing import Any, Dict, Iterable, Iterator, List, Optional
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
+
+from backend.desk import _STOPWORDS
+from backend.graph.store import create_tables, delete_item_rows
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +52,9 @@ def _tokenize_for_bm25(text: str) -> list:
     return _CJK_RE.sub(r' \g<0> ', text.lower()).split()
 
 
+_EDGE_PUNCTUATION = ".,;:!?\"'()[]"
+
+
 def _fts_match_expression(query: str) -> Optional[str]:
     """Build an FTS5 MATCH expression that ORs every query token.
 
@@ -55,6 +62,9 @@ def _fts_match_expression(query: str) -> Optional[str]:
     (AND/OR/NOT, parentheses, column filters, prefix stars).
     """
     tokens = [t for t in _tokenize_for_bm25(query) if t.strip('"')]
+    # Function words go when other words are left: ORed in, "tell me about UMAP" ranked eight
+    # passages of dialogue above every passage on UMAP (labelled turns, 2026-12-11).
+    tokens = [t for t in tokens if t.strip(_EDGE_PUNCTUATION) not in _STOPWORDS] or tokens
     if not tokens:
         return None
     return " OR ".join('"' + t.replace('"', '""') + '"' for t in tokens)
@@ -159,6 +169,7 @@ class ChromaClient:
                     "CREATE TABLE IF NOT EXISTS items (item_id TEXT PRIMARY KEY, item_key TEXT, title TEXT,"
                     " authors TEXT, tags TEXT, collections TEXT, item_type TEXT, year INTEGER, pdf_path TEXT)"
                 )
+                create_tables(conn)
         except sqlite3.OperationalError as e:
             raise RuntimeError(
                 "This Python's SQLite lacks the FTS5 extension, which the keyword index needs. "
@@ -191,6 +202,7 @@ class ChromaClient:
         )
         conn.execute("DELETE FROM chunk_map WHERE item_id = ?", (item_id,))
         conn.execute("DELETE FROM items WHERE item_id = ?", (item_id,))
+        delete_item_rows(conn, item_id)
 
     def _fts_count(self) -> int:
         with self._fts() as conn:
@@ -362,6 +374,15 @@ class ChromaClient:
             if len(metas) < page:
                 return
             offset += len(metas)
+
+    def item_vectors(self, item_id: str) -> Tuple[List[str], np.ndarray]:
+        """One item's passage ids (in passage order) and vectors; never loads other items."""
+        got = self.collection.get(where={"item_id": item_id}, include=["embeddings"])
+        ids = list(got["ids"])
+        if not ids:
+            return [], np.empty((0, 0))
+        order = sorted(range(len(ids)), key=lambda n: int(ids[n].rsplit(":", 1)[1]))
+        return [ids[n] for n in order], np.asarray(got["embeddings"], dtype=float)[order]
 
     # ------------------------------------------------------------------
     # Writes

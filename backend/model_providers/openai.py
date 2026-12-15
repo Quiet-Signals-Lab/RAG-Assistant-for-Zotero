@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from typing import Dict, Any, List, Optional
 from .base import (
     structured_request,
-    repetition_penalty,
     BaseProvider, Message, ChatResponse, ModelInfo,
     ProviderError, ProviderAuthenticationError, ProviderConnectionError,
     ProviderRateLimitError, ProviderContextError,
@@ -364,14 +363,14 @@ class OpenAIProvider(BaseProvider):
             
             # Make the API call with the generation settings used for academic RAG
             # top_p: 0.9 for nucleus sampling (prevents low-prob hallucinations)
-            # frequency_penalty: 0.3 reduces citation/concept repetition
+            # no frequency_penalty: it discourages repeating the "[1]" citation markers
             response = client.chat.completions.create(
                 model=model,
                 messages=openai_messages,
                 temperature=temperature,
                 max_tokens=max_tokens,
                 top_p=mapped_params.get("top_p", 0.9),
-                frequency_penalty=repetition_penalty(kwargs, mapped_params.get("frequency_penalty", 0.3)),
+                frequency_penalty=mapped_params.get("frequency_penalty", 0.0),
                 presence_penalty=kwargs.get("presence_penalty", 0.0),
                 **structured_request(kwargs),
             )

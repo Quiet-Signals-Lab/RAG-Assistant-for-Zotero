@@ -160,7 +160,7 @@ def test_a_null_list_and_a_numeric_string_are_read_as_meant_not_retried():
 
 @pytest.mark.parametrize("model, switched", [
     ("mlx-community/Qwen3-1.7B-4bit", True), ("qwen3:4b", True),
-    ("qwen3:4b-instruct-2507-q4_K_M", False), ("mlx-community/Qwen3-4B-Instruct-2507-4bit", False), ("llama3.2", False),
+    ("qwen3.5:9b", False), ("qwen3.6-27b", False), ("qwen3:4b-instruct-2507-q4_K_M", False), ("mlx-community/Qwen3-4B-Instruct-2507-4bit", False), ("llama3.2", False),
 ])
 def test_hybrid_qwen3_models_are_told_not_to_think(model, switched):
     from backend.clerk import Clerk
@@ -189,3 +189,43 @@ def test_strict_schema_modes_get_the_schema_without_size_limits():
     assert sent == {"type": "object", "additionalProperties": False, "required": ["note", "tags"], "properties": {
         "note": {"type": "string"}, "tags": {"type": "array", "items": {"type": "string", "enum": ["a", "b"]}}}}
     assert schema["properties"]["note"]["maxLength"] == 300  # the clerk's own copy keeps them for validation
+
+
+def test_the_gate_is_busy_during_a_request_and_for_a_quiet_spell_after():
+    now = [100.0]
+    gate = clerk.ModelGate(quiet=3.0, clock=lambda: now[0])
+    assert not gate.busy()
+    with gate.foreground():
+        with gate.foreground():
+            assert gate.busy()
+        assert gate.busy()
+    now[0] += 2.9
+    assert gate.busy()
+    now[0] += 0.2
+    assert not gate.busy()
+    with pytest.raises(ValueError):
+        with gate.foreground():
+            raise ValueError("a failed search still leaves the gate")
+    now[0] += 3.1
+    assert not gate.busy()
+
+
+def test_wait_quiet_returns_when_quiet_or_when_told_to_stop():
+    gate = clerk.ModelGate(quiet=0.0)
+    assert gate.wait_quiet(lambda: False) is True
+    with gate.foreground():
+        assert gate.wait_quiet(lambda: True, poll=0.01) is False
+
+
+def test_wait_quiet_asks_stop_without_holding_the_gate():
+    import threading
+    gate = clerk.ModelGate(quiet=0.0)
+    free = []
+
+    def stop():  # a stop callback that does slow work must not hold up foreground requests
+        other = threading.Thread(target=gate.busy)
+        other.start()
+        other.join(1)
+        free.append(not other.is_alive())
+        return True
+    assert gate.wait_quiet(stop) is False and free == [True]

@@ -3,7 +3,7 @@ Conversation Store for managing stateful chat sessions.
 
 Provides in-memory storage of conversation histories with support for:
 - Multi-turn conversation tracking
-- Context window management (truncation)
+- What of a conversation the model is sent again
 - Session lifecycle management
 """
 
@@ -25,6 +25,9 @@ class ConversationHistory:
     system_prompt: Optional[str] = None
     # source key -> {id, title, year, authors, pdf_path}; a number names one source for the whole session
     sources: "OrderedDict[Tuple, Dict]" = field(default_factory=OrderedDict)
+    topic: str = ""  # what the conversation is about: the last message that named a topic of its own
+    attached: set = field(default_factory=set)  # item ids the reader has attached so far
+    last_sources: List[int] = field(default_factory=list)  # numbers of the sources the most recent answer had passages from
 
 
 class ConversationStore:
@@ -101,6 +104,37 @@ class ConversationStore:
             return []
         return list(self._sessions[session_id].sources.values())
 
+    def set_last_sources(self, session_id: str, ids) -> None:
+        if session_id in self._sessions:
+            self._sessions[session_id].last_sources = sorted(set(ids))
+
+    def last_sources(self, session_id: str) -> List[Dict]:
+        """The sources the most recent answer had passages from, in number order; what "the second one" counts over."""
+        if session_id not in self._sessions:
+            return []
+        session = self._sessions[session_id]
+        return [s for s in session.sources.values() if s["id"] in session.last_sources]
+
+    def topic(self, session_id: str) -> str:
+        """What the conversation is about; for one restored after a restart, its first question."""
+        session = self._sessions.get(session_id)
+        if session is None:
+            return ""
+        return session.topic or next((m.content for m in session.messages if m.role == "user"), "")
+
+    def set_topic(self, session_id: str, topic: str) -> None:
+        if session_id in self._sessions:
+            self._sessions[session_id].topic = topic
+
+    def note_attached(self, session_id: str, item_ids) -> List[str]:
+        """Record the attached items and return the ones attached for the first time in this session."""
+        if session_id not in self._sessions:
+            self.get_messages(session_id)
+        seen = self._sessions[session_id].attached
+        new = [i for i in dict.fromkeys(str(i) for i in item_ids) if i not in seen]
+        seen.update(new)
+        return new
+
     def clear_session(self, session_id: str) -> None:
         """
         Clear all messages from a session.
@@ -119,104 +153,28 @@ class ConversationStore:
         """Get the total number of active sessions."""
         return len(self._sessions)
     
-    def trim_messages_for_context(
-        self, 
-        messages: List[Message], 
-        max_messages: int = 20,
-        max_chars: int = 8000
-    ) -> List[Message]:
-        """
-        Trim conversation history to fit within context window constraints.
-        
-        Strategy:
-        1. Always keep the system message (first message)
-        2. Keep the most recent N messages within character limit
-        3. Prefer keeping complete user-assistant pairs
-        
-        Args:
-            messages: Full message history
-            max_messages: Maximum number of messages to keep (excluding system)
-            max_chars: Maximum total characters (approximate token limit)
-            
-        Returns:
-            Trimmed message list that fits constraints
-        """
-        if not messages:
-            return []
-        
-        # Separate system message from conversation
-        system_message = None
-        conversation_messages = messages
-        
-        if messages[0].role == "system":
-            system_message = messages[0]
-            conversation_messages = messages[1:]
-        
-        # If already within limits, return as-is
-        total_chars = sum(len(m.content) for m in messages)
-        logger.info(f"[ConversationStore] trim_messages: input={len(messages)} msgs, {total_chars} chars")
-        logger.info(f"[ConversationStore] limits: max_messages={max_messages}, max_chars={max_chars}")
-        if len(conversation_messages) <= max_messages and total_chars <= max_chars:
-            logger.info(f"[ConversationStore] Within limits, returning all {len(messages)} messages")
-            return messages
-        
-        # STRATEGY: Pinned anchor + sliding tail
-        #
-        # The first user+assistant exchange (the "anchor") contains the bulk of
-        # the library evidence injected on turn 1.  The old reverse-only
-        # algorithm would silently evict this evidence in long sessions,
-        # causing the model to drift.  We now:
-        #   1. Always pin the anchor (first user + first assistant message).
-        #   2. Fill the remaining budget from the tail (most-recent messages),
-        #      working backwards through the non-anchor messages.
-        #   3. Middle messages that don't fit are dropped with a log line.
-        #
-        # Safety check: if the anchor doesn't conform to expected shape
-        # (e.g. turn 1 errored and no assistant response was stored), fall
-        # back to tail-only so we don't pin garbage.
-        
-        if (len(conversation_messages) >= 2
-                and conversation_messages[0].role == "user"
-                and conversation_messages[1].role == "assistant"):
-            anchor_messages = conversation_messages[:2]
-            tail_candidates = conversation_messages[2:]
-        else:
-            # Malformed history — fall back to tail-only strategy
-            anchor_messages = []
-            tail_candidates = conversation_messages
+    EARLIER_QUESTIONS = 5
 
-        anchor_chars = sum(len(m.content) for m in anchor_messages)
-        char_count = (len(system_message.content) if system_message else 0) + anchor_chars
-        
-        # Fill remaining budget from the tail (most recent first)
-        tail_kept = []
-        max_tail_messages = max_messages - len(anchor_messages)
-        for msg in reversed(tail_candidates):
-            msg_chars = len(msg.content)
-            if len(tail_kept) < max_tail_messages and char_count + msg_chars <= max_chars:
-                tail_kept.insert(0, msg)
-                char_count += msg_chars
-            else:
-                logger.info(f"[ConversationStore] Dropped middle message to preserve anchor + recency")
-                # Do NOT break — continue scanning so the loop finishes cleanly
-                # (We must not use 'break' here: there may be smaller messages
-                # further back that could still fit, but sliding-tail correctness
-                # requires we stop at the first message that doesn't fit to keep
-                # the tail contiguous.  Use break intentionally.)
-                break
+    def context_for_turn(self, messages: List[Message], max_chars: int) -> Tuple[List[Message], List[str]]:
+        """What the model is sent before the current turn, and the reader's older questions.
 
-        # Reconstruct: system → anchor → tail
-        kept_messages = anchor_messages + tail_kept
-        result = []
-        if system_message:
-            result.append(system_message)
-        result.extend(kept_messages)
-        
-        logger.info(f"[ConversationStore] Trimmed: anchor={len(anchor_messages)}, "
-              f"tail={len(tail_kept)}, total={len(result)} msgs, {char_count} chars")
-        
-        return result
-    
+        The first is the system prompt and the last exchange: a clarifying question usually refers to
+        the answer before it. Older answers are not sent again: a small model copied from them
+        instead of answering the new question (2026-12-10 session), and user-turn-only histories
+        matched full ones for 4-8B models (research_notes, conversational_rag_small_models.md).
+        A question that got no answer counts as an older question; an exchange too long for
+        `max_chars` goes, and its question joins them.
+        """
+        system = [m for m in messages[:1] if m.role == "system"]
+        turns = messages[len(system):]
+        last = next((i for i in range(len(turns) - 1, 0, -1)
+                     if turns[i].role == "assistant" and turns[i - 1].role == "user"), None)
+        if last is not None and sum(len(m.content) for m in system + turns[last - 1:last + 1]) > max_chars:
+            last = None
+        exchange = turns[last - 1:last + 1] if last is not None else []
+        earlier = [m.content for i, m in enumerate(turns) if m.role == "user" and (last is None or i != last - 1)]
+        return system + exchange, earlier[-self.EARLIER_QUESTIONS:]
+
     def get_session_info(self, session_id: str) -> Optional[Dict]:
         """
         Get metadata about a session.

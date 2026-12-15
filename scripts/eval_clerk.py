@@ -3,7 +3,12 @@
 Runs every case in backend/tests/fixtures/clerk_eval.json through the jobs,
 guards and fallbacks the app uses, and reports, per job, how often the model's
 answer survives its guard and, for query reading, how often what the reader
-finally gets is right, next to the library reader that needs no model.
+finally gets is right, next to the library reader that needs no model. The two Connections jobs (passage_aspect,
+pick_aspect_passage) are scored against their heading fallback and timed, and the
+timing is projected onto a day for a thousand papers. The four shared-thing jobs (pick_mentions,
+describe_mention, same_thing, kind_of) are scored the same way against their fallbacks (no
+mentions, the sentence, the same wording, no broader thing); describe_mention has no right
+answer, so its lines are printed for a hand read.
 
     python scripts/eval_clerk.py --provider lmstudio --model qwen3-4b-instruct-2507 --base-url http://localhost:1234
     python scripts/eval_clerk.py --provider ollama --model qwen3:4b-instruct
@@ -27,6 +32,12 @@ sys.path.insert(0, str(ROOT))
 
 from backend import clerk_jobs  # noqa: E402
 from backend.clerk import MEASURED_FILE, Clerk, _normalise_model  # noqa: E402
+from backend.graph import aspects  # noqa: E402
+from backend.graph.jobs import (  # noqa: E402
+    DESCRIBE_MENTION, KIND_OF, PASSAGE_ASPECT, PICK_ASPECT_PASSAGE, PICK_MENTIONS, SAME_THING, describe_mention_input,
+    kind_of_input, passage_aspect_input, pick_input, pick_mentions_input, same_thing_input)
+from backend.graph.things import wording  # noqa: E402
+from backend.graph.map_request import MAP_REQUEST, map_request_input  # noqa: E402
 from backend.model_providers import ProviderManager  # noqa: E402
 
 FIXTURES = ROOT / "backend" / "tests" / "fixtures" / "clerk_eval.json"
@@ -63,6 +74,13 @@ def score_reading(reading, case):
         if word.lower() in reading.get("topic", "").lower():
             errors.append(f"topic keeps '{word}'")
     return errors
+
+
+def pick_right(got, expect) -> bool:
+    """The same set of (wording, kind, role): the order and the capitals of a phrase do not matter."""
+    def key(rows):
+        return {(wording(r["surface"]), r["kind"], r["role"]) for r in rows}
+    return key(got) == key(expect)
 
 
 def median(values):
@@ -149,6 +167,70 @@ def run(args):
         print(f"  {result.source:8} {result.ms:6} ms  " + " | ".join(str(v) for v in result.value.values()))
     used = [r for r in rows if r["source"] == "model"]
     report["jobs"]["themes"] = {"summary": {"cases": len(rows), "model_used": len(used), "median_ms": median([r["ms"] for r in used])}, "cases": rows}
+
+    # -- map_request --------------------------------------------------------------
+    mr = fx["map_request"]
+    rows = []
+    print("\nMAP_REQUEST")
+    for case in mr["cases"]:
+        result = clerk.run(MAP_REQUEST, map_request_input(case["text"], mr["kinds"], mr["collections"], dict(mr["settings"])), timeout=args.timeout)
+        want = {**mr["settings"], **case["expect"]}
+        right = {**result.value, "kinds": set(result.value["kinds"])} == {**want, "kinds": set(want["kinds"])}
+        rows.append({"text": case["text"], "source": result.source, "reason": result.reason, "ms": result.ms, "correct": right, "settings": result.value, "empty": not case["expect"]})
+        print(f"  {'ok ' if right else 'ERR'} {result.source:8} {result.ms:6} ms  {case['text']!r}")
+    used = [r for r in rows if r["source"] == "model"]
+    report["jobs"]["map_request"] = {"summary": {
+        "cases": len(rows), "model_used": len(used), "correct": sum(r["correct"] for r in rows),
+        "fallback_correct": sum(r["correct"] for r in rows if r["empty"]), "median_ms": median([r["ms"] for r in used])}, "cases": rows}
+
+    # -- passage_aspect and pick_aspect_passage (Connections) -----------------------
+    medians = {}
+    same = lambda got, want: got == want  # noqa: E731
+    for title, job, cases, make, right in (
+        ("PASSAGE_ASPECT", PASSAGE_ASPECT, fx["passage_aspect"], lambda c: passage_aspect_input(c["text"], c["section"]), same),
+        ("PICK_ASPECT_PASSAGE", PICK_ASPECT_PASSAGE, fx["pick_aspect_passage"], lambda c: pick_input(c["aspect"], c["passages"]), same),
+        ("PICK_MENTIONS", PICK_MENTIONS, fx["pick_mentions"], lambda c: pick_mentions_input(c["passage"], c["kinds"]), pick_right),
+        ("SAME_THING", SAME_THING, fx["same_thing"], lambda c: same_thing_input(c["kind"], c["anchor"], c["others"]),
+         lambda got, want: sorted(got) == sorted(want)),
+        ("KIND_OF", KIND_OF, fx["kind_of"], lambda c: kind_of_input(c["kind"], c["mention"], c["candidates"]), same),
+    ):
+        rows = []
+        print(f"\n{title}")
+        for case in cases:
+            data = make(case)
+            result = clerk.run(job, data, timeout=args.timeout)
+            rows.append({"id": case["id"], "group": case["group"], "source": result.source, "reason": result.reason, "ms": result.ms,
+                         "value": result.value, "expect": case["expect"], "correct": right(result.value, case["expect"]),
+                         "fallback_correct": right(job.fallback(data), case["expect"])})
+            r = rows[-1]
+            print(f"  {'ok ' if r['correct'] else 'ERR'} {result.source:8} {result.ms:6} ms  [{case['id']}] {result.value!r} (want {case['expect']!r})")
+        used = [r for r in rows if r["source"] == "model"]
+        summary = {"cases": len(rows), "model_used": len(used), "correct": sum(r["correct"] for r in rows),
+                   "fallback_correct": sum(r["fallback_correct"] for r in rows),
+                   "by_group": {g: {"cases": sum(r["group"] == g for r in rows), "correct": sum(r["group"] == g and r["correct"] for r in rows),
+                                    "fallback_correct": sum(r["group"] == g and r["fallback_correct"] for r in rows)}
+                                for g in dict.fromkeys(r["group"] for r in rows)},
+                   "median_ms": median([r["ms"] for r in used])}
+        verdict = "helps" if summary["correct"] > summary["fallback_correct"] else "does not help"
+        print(f"  -> correct {summary['correct']}/{summary['cases']} (fallback alone {summary['fallback_correct']}): {verdict}")
+        report["jobs"][job.name] = {"summary": summary, "cases": rows}
+        medians[job.name] = summary["median_ms"]
+
+    # -- describe_mention: no right answer, so the lines are printed for a hand read --------
+    rows = []
+    print("\nDESCRIBE_MENTION (read these: the line is only embedded for matching and never shown)")
+    for case in fx["describe_mention"]:
+        data = describe_mention_input(case["phrase"], case["passage"])
+        result = clerk.run(DESCRIBE_MENTION, data, timeout=args.timeout)
+        rows.append({"id": case["id"], "group": case["group"], "source": result.source, "reason": result.reason, "ms": result.ms, "value": result.value})
+        print(f"  {result.source:8} {result.ms:6} ms  [{case['id']}] {case['phrase']!r}: {result.value}")
+    used = [r for r in rows if r["source"] == "model"]
+    report["jobs"]["describe_mention"] = {"summary": {"cases": len(rows), "model_used": len(used), "median_ms": median([r["ms"] for r in used])}, "cases": rows}
+
+    a, p = medians["passage_aspect"], medians["pick_aspect_passage"]
+    if a is not None and p is not None:
+        print(f"\nOne day, {aspects.TARGET_PAPERS} papers, {aspects.ASPECT_LINKS_PER_ITEM} links each: {aspects.day_projection(a / 1000, p / 1000)}")
+        print(f"Suggested ASPECT_LINKS_PER_ITEM: {aspects.links_per_item_for(max(a, p, 1) / 1000)}")
 
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)

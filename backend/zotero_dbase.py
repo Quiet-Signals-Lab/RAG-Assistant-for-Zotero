@@ -1,4 +1,5 @@
 #zotero_dbase.py
+import re
 import sqlite3
 import os
 import threading
@@ -110,16 +111,19 @@ class ZoteroLibrary:
             i.key,
             v_title.value AS title,
             v_date.value AS date,
-            GROUP_CONCAT(DISTINCT cr.lastName) AS authors,
+            -- in the paper's own order: GROUP_CONCAT over the join gave "Carlini,Tramèr,Lermen" for Lermen et al.
+            (SELECT GROUP_CONCAT(lastName) FROM (
+                SELECT cr.lastName FROM itemCreators ic JOIN creators cr ON cr.creatorID = ic.creatorID
+                WHERE ic.itemID = i.itemID ORDER BY ic.orderIndex)) AS authors,
             GROUP_CONCAT(DISTINCT t.name) AS tags,
             GROUP_CONCAT(DISTINCT c.collectionName) AS collections,
             att.key AS attachment_key,
             ia.path AS attachment_path,
-            itemType.typeName AS item_type
+            itemType.typeName AS item_type,
+            g.groupID AS group_id
         FROM items i
         JOIN itemTypes itemType ON i.itemTypeID = itemType.itemTypeID
-        LEFT JOIN itemCreators ic ON i.itemID = ic.itemID
-        LEFT JOIN creators cr ON ic.creatorID = cr.creatorID
+        LEFT JOIN groups g ON g.libraryID = i.libraryID
         JOIN itemData d_title ON i.itemID = d_title.itemID AND d_title.fieldID = (SELECT fieldID FROM fields WHERE fieldName = 'title')
         JOIN itemDataValues v_title ON d_title.valueID = v_title.valueID
         LEFT JOIN itemData d_date ON i.itemID = d_date.itemID AND d_date.fieldID = (SELECT fieldID FROM fields WHERE fieldName = 'date')
@@ -181,6 +185,7 @@ class ZoteroLibrary:
                 'attachment_key': item[7],
                 'attachment_path': item[8],
                 'item_type': item[9] or "",
+                'group_id': item[10],  # None for My Library
                 'pdf_path': pdf_full_path
             }
             zotero_items.append(ZoteroItem(filepath=pdf_full_path, metadata=metadata))
@@ -413,6 +418,44 @@ class ZoteroLibrary:
                 elif value:
                     titles.setdefault(str(value), str(item_id))
         return dois, titles
+
+    def get_related_items(self):
+        """Item id -> ids of the items it is related to, both ways, from Zotero's "Related" tab."""
+        by_key = {}  # (group id or None for My Library, item key) -> item id; keys repeat across libraries
+        with self._cursor() as cur:
+            cur.execute(f"""
+                SELECT i.itemID, i.key, g.groupID
+                FROM items i
+                JOIN itemTypes t ON t.itemTypeID = i.itemTypeID
+                LEFT JOIN groups g ON g.libraryID = i.libraryID
+                WHERE {self._PARENT_TYPES_SQL}
+                  AND i.itemID NOT IN (SELECT itemID FROM deletedItems)
+            """)
+            for item_id, key, group_id in cur.fetchall():
+                by_key[(group_id, key)] = str(item_id)
+            try:
+                cur.execute("""
+                    SELECT r.itemID, r.object FROM itemRelations r
+                    JOIN relationPredicates p ON p.predicateID = r.predicateID
+                    WHERE p.predicate = 'dc:relation'
+                """)
+                rows = cur.fetchall()
+            except sqlite3.OperationalError:  # a library that has never held a relation has no such tables
+                return {}
+        ids = set(by_key.values())
+        related = {}
+        for item_id, uri in rows:
+            m = re.search(r"/(users|groups)/(\d+|local/\w+)/items/(\w+)$", uri or "")
+            if not m:
+                continue
+            group_id = int(m.group(2)) if m.group(1) == "groups" else None
+            a = str(item_id)
+            b = by_key.get((group_id, m.group(3)))
+            if b and a != b and a in ids:
+                for x, y in ((a, b), (b, a)):
+                    if y not in related.setdefault(x, []):
+                        related[x].append(y)
+        return related
 
     def get_creator_last_names(self):
         """Every creator surname in the library, for reading "by X" in a search request."""

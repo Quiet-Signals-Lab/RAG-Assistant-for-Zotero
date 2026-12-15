@@ -36,7 +36,10 @@ def test_item_id_from_chunk_id():
 
 
 def test_fts_match_expression_quotes_every_token():
-    assert _fts_match_expression("deep NOT (learning)") == '"deep" OR "not" OR "(learning)"'
+    assert _fts_match_expression("deep NOT (learning)") == '"deep" OR "(learning)"'
+    # function words are left out of the search, unless they are all there is
+    assert _fts_match_expression("Tell me about UMAP, what is it?") == '"tell" OR "umap,"'
+    assert _fts_match_expression("what is it?") == '"what" OR "is" OR "it?"'
     assert _fts_match_expression('say "hi"') == '"say" OR """hi"""'
     assert _fts_match_expression("   ") is None
 
@@ -217,3 +220,11 @@ def test_a_scope_too_wide_to_bind_falls_back_to_filtering(client, monkeypatch):
     client.query_hybrid_rrf("needle", k=2, where={"item_id": {"$in": ["1", "2"]}})
     assert seen["ids"] is None
 
+
+
+def test_item_vectors_returns_one_items_vectors_in_passage_order(client):
+    _add_items(client, {"1": ["a", "b", "c"], "2": ["d"]})
+    ids, vectors = client.item_vectors("1")
+    assert ids == ["1:0", "1:1", "1:2"] and vectors.shape == (3, 4)
+    assert np.allclose(vectors[0], _vec(1), atol=1e-6)
+    assert client.item_vectors("9")[0] == [] and client.item_vectors("9")[1].shape == (0, 0)

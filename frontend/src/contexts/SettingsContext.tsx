@@ -52,6 +52,12 @@ export interface Settings {
   deskThemes?: boolean;
   /** Let the clerk use a cloud provider (queries and passages are sent to it). Off by default. */
   deskClerkCloud?: boolean;
+  /** Send each DOI to Semantic Scholar to fetch its reference list. Off by default. */
+  graphOnlineCitations?: boolean;
+  /** Let a connections model step send passages to a cloud model, when the reader starts it with the cloud switch on. Off by default. */
+  graphCloud?: boolean;
+  /** Which kinds of shared thing the build looks for; all three are always saved together. Sources, people, places and periods are off by default. */
+  graphLookFor?: { methods?: boolean; data?: boolean; sources?: boolean };
 }
 
 interface SettingsContextType {

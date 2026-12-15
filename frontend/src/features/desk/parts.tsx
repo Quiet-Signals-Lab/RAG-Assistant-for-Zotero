@@ -2,6 +2,7 @@
 import React from "react";
 import type { Band, Citation, DeskItem, Span } from "../../types/desk";
 import { buildZoteroOpenPdfUri, buildZoteroSelectUri, openLocalPdf, tryOpenZoteroUri } from "../../utils/zotero";
+import { ZoteroLink } from "../../components/ui/ZoteroLink";
 import { reference, type CitableItem } from "./cite";
 
 /** Text with query terms marked. Spans are [start, end) offsets from the backend. */
@@ -19,9 +20,14 @@ export const Highlighted: React.FC<{ text: string; spans?: Span[] }> = ({ text, 
   return <>{parts}</>;
 };
 
-export const Reference: React.FC<{ item: CitableItem; maxAuthors?: number }> = ({ item, maxAuthors = 7 }) => (
+export const Reference: React.FC<{ item: CitableItem; maxAuthors?: number; link?: boolean }> = ({ item, maxAuthors = 7, link }) => (
   <>
-    {reference(item, maxAuthors).map((s, i) => (s.italic ? <i key={i}>{s.text}</i> : <React.Fragment key={i}>{s.text}</React.Fragment>))}
+    {reference(item, maxAuthors).map((s, i) => {
+      const text = link && s.title
+        ? <ZoteroLink itemKey={item.citation?.item_key} groupId={item.citation?.group_id}>{s.text}</ZoteroLink>
+        : s.text;
+      return s.italic ? <i key={i}>{text}</i> : <React.Fragment key={i}>{text}</React.Fragment>;
+    })}
   </>
 );
 
@@ -73,6 +79,22 @@ export async function openPdf(item: Pick<DeskItem, "citation" | "pdf_path">, pag
 
 export function showInZotero(c: Citation | null): void {
   if (c) tryOpenZoteroUri(buildZoteroSelectUri(c.item_key, c.group_id));
+}
+
+/** Save text as a file; Electron asks where. */
+// eslint-disable-next-line react-refresh/only-export-components -- moved here as the plan says; parts.tsx already holds helpers
+export function saveFile(name: string, text: string, type: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// eslint-disable-next-line react-refresh/only-export-components -- moved here as the plan says; parts.tsx already holds helpers
+export function fileStem(query: string): string {
+  return query.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 48) || "references";
 }
 
 export { itemTypeLabel } from "./cite";

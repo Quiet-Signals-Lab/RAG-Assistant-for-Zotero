@@ -125,3 +125,8 @@ def chunk_blocks(blocks: List[Dict[str, Any]], title: str = "") -> List[Dict[str
                 buf_len += len(piece) + 1
     flush()
     return chunks
+
+
+def reference_text(chunks: List[Dict[str, Any]]) -> str:
+    """The reference list's text, which is not indexed as passages but is read for citations."""
+    return " ".join(c["text"] for c in chunks if c["kind"] == "references")

@@ -26,6 +26,7 @@ const FRONTEND_DEV_URL = 'http://localhost:5173';
 
 // Global references
 let mainWindow: BrowserWindow | null = null;
+let graphWindow: BrowserWindow | null = null; // the map window; at most one
 let backendProcess: ChildProcess | null = null;
 let isInitializing = true; // Prevent premature quit during startup
 let isShuttingDown = false; // FIX: Prevent duplicate shutdown attempts
@@ -1789,6 +1790,8 @@ function createWindow(): void {
   
   mainWindow.on('closed', () => {
     mainWindow = null;
+    // The map window's two outward actions have nowhere to go without the main window.
+    if (graphWindow && !graphWindow.isDestroyed()) graphWindow.close();
   });
   
   // Close splash window when main window is ready
@@ -1869,19 +1872,91 @@ function createWindow(): void {
     console.log('✓ Renderer process is responsive again');
   });
   
-  // Handle navigation to external links
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+  protectWindow(mainWindow);
+
+  // A profile switch reloads this window; the map window would keep the old profile's ids and keys.
+  // did-start-navigation fires before will-navigate decides, so a file dropped on the window (which protectWindow blocks) would close the map too; did-navigate only follows a navigation that went through.
+  mainWindow.webContents.on('did-navigate', () => {
+    if (graphWindow && !graphWindow.isDestroyed()) graphWindow.close();
+  });
+}
+
+/** Handle navigation to external links, for every window the app opens. */
+function protectWindow(win: BrowserWindow): void {
+  win.webContents.setWindowOpenHandler(({ url }) => {
     openExternalUrl(url);
     return { action: 'deny' };
   });
 
   // The app never leaves its page: a dropped file or stray link would replace it with no way back.
   // A reload fires this too, so the page's own URL passes.
-  mainWindow.webContents.on('will-navigate', (event, url) => {
-    if (url.split('#')[0] === mainWindow?.webContents.getURL().split('#')[0]) return;
+  win.webContents.on('will-navigate', (event, url) => {
+    if (url.split('#')[0] === win.webContents.getURL().split('#')[0]) return;
     event.preventDefault();
     openExternalUrl(url);
   });
+}
+
+const MAX_GRAPH_ACTION_CHARS = 64000;
+
+/** An item id is one to twelve digits; the renderer's lists are untrusted, so only those pass. */
+function itemIdsFrom(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((v): v is string => typeof v === 'string' && /^\d{1,12}$/.test(v)).slice(0, 200);
+}
+
+/**
+ * Open the map window on these papers, or bring the one that is open to the front.
+ * The window is created with exactly the main window's webPreferences and protections.
+ */
+function openGraphWindow(itemIds: string[]): void {
+  const route = itemIds.length ? `/graph?items=${itemIds.join(',')}` : '/graph';
+  if (graphWindow && !graphWindow.isDestroyed()) {
+    if (graphWindow.isMinimized()) graphWindow.restore();
+    graphWindow.show();
+    graphWindow.focus();
+    // A page still loading has not subscribed to the relay yet, so a message sent now would be lost: load the route instead.
+    if (graphWindow.webContents.isLoading()) loadGraphRoute(graphWindow, route);
+    else if (itemIds.length) graphWindow.webContents.send('graph-action', { type: 'open', itemIds });
+    return;
+  }
+
+  const options: Electron.BrowserWindowConstructorOptions = {
+    width: 1280,
+    height: 820,
+    minWidth: 900,
+    minHeight: 560,
+    title: 'Map',
+    // The app's light theme is the default and the theme is a setting the main process does not see, so paint the light page colour (--paper in theme.css) rather than flash dark.
+    backgroundColor: '#ebe4d3',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  };
+  if (process.platform === 'darwin') {
+    options.titleBarStyle = 'hiddenInset';
+    options.trafficLightPosition = { x: 16, y: 16 };
+  }
+
+  const win = new BrowserWindow(options);
+  graphWindow = win;
+  protectWindow(win);
+  loadGraphRoute(win, route);
+  win.on('closed', () => {
+    if (graphWindow === win) graphWindow = null;
+  });
+}
+
+function loadGraphRoute(win: BrowserWindow, route: string): void {
+  if (IS_DEV) {
+    win.loadURL(`${FRONTEND_DEV_URL}/?backendUrl=${encodeURIComponent(BACKEND_URL)}#${route}`);
+  } else {
+    const indexPath = path.join(app.getAppPath(), 'frontend', 'dist', 'index.html');
+    win.loadFile(indexPath, { query: { backendUrl: BACKEND_URL }, hash: route });
+  }
 }
 
 /**
@@ -1896,6 +1971,32 @@ function setupIpcHandlers(): void {
   // Open external links
   ipcMain.handle('open-external', (_event, url: string) => {
     openExternalUrl(url);
+  });
+
+  // The map window: anything that is not a list of item ids opens it with no papers
+  ipcMain.handle('open-graph-window', (_event, itemIds: unknown) => {
+    openGraphWindow(itemIdsFrom(itemIds));
+  });
+
+  // The map window asks the main window to show a paper or add papers to the context.
+  // Only the map window may ask, and only for these two; the main window validates the rest.
+  ipcMain.on('graph-action', (event, action: unknown) => {
+    if (!graphWindow || graphWindow.isDestroyed() || event.sender !== graphWindow.webContents) return;
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const type = (action as { type?: unknown } | null)?.type;
+    if (type !== 'show' && type !== 'context') return;
+    // The renderer validates the shape; this only keeps an oversized payload from being forwarded at all.
+    try {
+      if (JSON.stringify(action).length > MAX_GRAPH_ACTION_CHARS) return;
+    } catch {
+      return;
+    }
+    mainWindow.webContents.send('graph-action', action);
+    if (type === 'show') {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
   });
 }
 

@@ -1,9 +1,18 @@
 import { apiFetch, request } from "./client";
-import type { AnnotateEvent, ChainResponse, DeskModel, SearchRequest, SearchResponse } from "../types/desk";
+import type { AnnotateEvent, ChainResponse, ConnectedRequest, ConnectedResponse, DeskModel, SearchRequest, SearchResponse } from "../types/desk";
 
 /** Reference desk search. A model reads the query only if the desk settings allow it; see POST /api/search. */
 export function search(body: SearchRequest, signal?: AbortSignal): Promise<SearchResponse> {
   return request<SearchResponse>("/api/search", {
+    method: "POST",
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
+/** The papers the graph links to a search's results, asked for once the results are shown; see POST /api/search/connected. */
+export function searchConnected(body: ConnectedRequest, signal?: AbortSignal): Promise<ConnectedResponse> {
+  return request<ConnectedResponse>("/api/search/connected", {
     method: "POST",
     body: JSON.stringify(body),
     signal,

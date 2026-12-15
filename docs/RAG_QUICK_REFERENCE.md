@@ -1,5 +1,10 @@
 # Quick Reference: the RAG Chat pipeline
 
+> **Superseded on 2026-12-10.** The query condenser described below was removed. A chat turn is now
+> read into a kind and a topic (`backend/turn.py`, the clerk's `READ_TURN` job) and retrieved on a plan
+> for that kind; see `docs/TECHNICAL_DETAILS.md` and `docs/PROMPTING.md`. The rest of this page
+> describes the earlier pipeline.
+
 ## TL;DR - The Fix
 
 **Problem**: Follow-up questions cause "I'm ready to begin" responses  
